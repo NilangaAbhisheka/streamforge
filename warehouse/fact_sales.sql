@@ -1,6 +1,7 @@
 CREATE TABLE fact_sales (
     sales_key INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     order_id INT NOT NULL,
+    order_item_id INT NOT NULL,
     product_key INT NOT NULL,
     customer_key INT NOT NULL,
     store_key INT NOT NULL,
@@ -8,6 +9,9 @@ CREATE TABLE fact_sales (
     quantity INT NOT NULL CHECK (quantity > 0),
     unit_price DECIMAL(10,2) NOT NULL CHECK (unit_price >= 0),
     sales_amount DECIMAL(10,2) NOT NULL CHECK (sales_amount >= 0),
+
+    CONSTRAINT fact_sales_order_item_unique
+        UNIQUE (order_item_id),
 
     CONSTRAINT fact_sales_product_fk
         FOREIGN KEY (product_key)
