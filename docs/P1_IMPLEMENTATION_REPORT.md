@@ -19,6 +19,7 @@
 | P1-3 — Validation gaps & static `SAVEPOINT` | Published (`origin/main`) | `8e5a7df` | `52523646049` (`success`) |
 | P1-4 — Synthetic data generator & loader CLIs | Published (`origin/main`) | `3d98954` | `52526088138` (`success`) |
 | P1-5 — Quarantine replay & resolution | Published (`origin/main`) | `2123894` | `52544255582` (`success`) |
+| P2-1 — Automated dimension sync & `dim_date` loader | Implemented locally (pending commit) | — | — |
 
 ### P1-5 Implementation Decisions
 
@@ -249,3 +250,15 @@ P1 is complete when:
 - **Why first:** It unblocks true end-to-end `generator -> load_customers -> load_orders -> load_fact_sales` testing on a fresh database without manual SQL dimension inserts, and must precede `P2-2` (`fact_sales` transformation refactor / dbt evaluation).
 - **In scope for P2-1:** Idempotent dimension sync preserving `dim_customer` sentinel `customer_key=0`, explicit SCD decision (Type 1 vs Type 2), and integration tests.
 - **Out of scope for P2-1:** dbt migration, analytical marts (`P3`), orchestrator (`P4`), alerting (`P5`), analytics/ML consumption (`P6`), and containerizing the Python app (`P7`).
+
+---
+
+## 8. P2-1 Implementation Summary
+
+- **Module:** `batch/load_dimensions.py` (`load_dimensions`, `sync_dim_customer`, `sync_dim_product`, `sync_dim_store`, `sync_dim_date`, `ensure_customer_sentinel`, and `argparse` CLI).
+- **SCD strategy:** **SCD Type 1** for `dim_customer`, `dim_product`, and `dim_store` via `INSERT ... ON CONFLICT (natural_key) DO UPDATE ... WHERE (...) IS DISTINCT FROM (...) RETURNING (xmax = 0)`. Preserves surrogate keys on attribute updates and protects `dim_customer` sentinel `customer_key = 0` (`customer_id IS NULL`).
+- **`dim_date` strategy:** Deterministic calendar loader matching `sql/seed.sql` ISO conventions (`YYYYMMDD` `date_key`, `ISODOW`, ISO `WEEK`). Defaults to distinct dates from `orders.order_timestamp`; also accepts `--start-date` / `--end-date`.
+- **Transaction behavior:** Synchronizes requested dimension(s) inside a single transaction with rollback on error and structured summary logs (`examined`, `inserted`, `updated`, `unchanged`).
+- **Schema changes:** None required (existing unique constraints on `customer_id`, `product_id`, `store_id`, and `date_key` already support safe upserts).
+- **CLI usage:** `python -m batch.load_dimensions [--dimension {all,customer,product,store,date}] [--start-date YYYY-MM-DD --end-date YYYY-MM-DD]`.
+- **Next roadmap task:** `P2-2` (`fact_sales` transformation refactor / dbt evaluation) — **not started**.
