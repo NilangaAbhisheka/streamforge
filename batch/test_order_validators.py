@@ -1,4 +1,4 @@
-from order_validators import validate_order
+from batch.order_validators import validate_order
 
 
 valid_registered_order = {

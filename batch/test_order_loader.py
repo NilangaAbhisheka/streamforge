@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from connection import get_connection
-from load_orders import load_orders
-from order_readers import read_orders_from_json
+from batch.connection import get_connection
+from batch.load_orders import load_orders
+from batch.order_readers import read_orders_from_json
 
 
 JSON_FILE_PATH = (

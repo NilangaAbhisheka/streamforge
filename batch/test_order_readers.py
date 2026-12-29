@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from order_readers import read_orders_from_json
+from batch.order_readers import read_orders_from_json
 
 
 JSON_FILE_PATH = (

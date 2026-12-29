@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "streamforge"
+version = "0.1.0"
+description = "Local-first retail batch data engineering pipelines built with Python and PostgreSQL."
+requires-python = ">=3.12"
+dependencies = [
+    "psycopg[binary]>=3.3.4,<4",
+    "python-dotenv>=1.2.3,<2",
+]
+
+[tool.setuptools.packages.find]
+include = ["batch*"]

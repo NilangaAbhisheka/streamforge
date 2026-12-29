@@ -1,7 +1,7 @@
 import json
 from decimal import Decimal
 
-from connection import get_connection
+from batch.connection import get_connection
 from psycopg.errors import ForeignKeyViolation
 from psycopg.types.json import Jsonb
 
