@@ -19,7 +19,8 @@
 | P1-3 — Validation gaps & static `SAVEPOINT` | Published (`origin/main`) | `8e5a7df` | `52523646049` (`success`) |
 | P1-4 — Synthetic data generator & loader CLIs | Published (`origin/main`) | `3d98954` | `52526088138` (`success`) |
 | P1-5 — Quarantine replay & resolution | Published (`origin/main`) | `2123894` | `52544255582` (`success`) |
-| P2-1 — Automated dimension sync & `dim_date` loader | Implemented locally (pending commit) | — | — |
+| P2-1 — Automated dimension sync & `dim_date` loader | Published (`origin/main`) | `f6c5436` | `52552505542` (`success`) |
+| P2-2 — Set-based `fact_sales` SQL transformation | Implemented locally (pending commit) | — | — |
 
 ### P1-5 Implementation Decisions
 
@@ -261,4 +262,22 @@ P1 is complete when:
 - **Transaction behavior:** Synchronizes requested dimension(s) inside a single transaction with rollback on error and structured summary logs (`examined`, `inserted`, `updated`, `unchanged`).
 - **Schema changes:** None required (existing unique constraints on `customer_id`, `product_id`, `store_id`, and `date_key` already support safe upserts).
 - **CLI usage:** `python -m batch.load_dimensions [--dimension {all,customer,product,store,date}] [--start-date YYYY-MM-DD --end-date YYYY-MM-DD]`.
-- **Next roadmap task:** `P2-2` (`fact_sales` transformation refactor / dbt evaluation) — **not started**.
+- **Next roadmap task:** `P2-2` (`fact_sales` transformation refactor / dbt evaluation) — implemented below.
+
+---
+
+## 9. P2-2 Implementation Summary
+
+- **Original N+1 diagnosis:** Legacy `batch/load_fact_sales.py` issued 1 query for completed orders, then per order: 1 `order_items` query, 3 dimension lookups (`customer`, `store`, `date`), and per item: 1 `dim_product` lookup + 1 `INSERT` (for `O` orders and `I` items, roughly `1 + 4O + 2I` round trips).
+- **New set-based architecture:** `warehouse/transform_fact_sales.sql` executes a single `INSERT INTO fact_sales (...) SELECT ...` joining `orders`, `order_items`, `order_item_totals`, `dim_product`, `dim_store`, `dim_date`, and `LEFT JOIN dim_customer`. `batch/load_fact_sales.py` handles batch tracking (`ops_repo`), quarantining mismatched / missing-dimension completed orders via set-based SQL, executing the transform, and running `run_fact_sales_quality_checks()`.
+- **dbt Core evaluation (not adopted now):**
+  - *Dependencies:* Set-based SQL uses existing Python + `psycopg`; dbt Core adds `dbt-postgres` and a separate profile/project lifecycle.
+  - *Transformation & Testing:* SQL checks + `pytest` integration tests cover `not_null`, `unique`, FK/orphan, status, and exact `Decimal` reconciliation cleanly today.
+  - *Decision:* Keep set-based PostgreSQL SQL for P2-2; revisit dbt Core only if multi-model DAG lineage/docs become warranted later.
+- **Explicit business rules:**
+  - `COMPLETED` orders with line items and matching `order_total`: loaded (1 row per `order_item_id`, `ON CONFLICT (order_item_id) DO NOTHING`).
+  - `COMPLETED` orders with 0 items: no fact row fabricated; counted as `zero_item_completed_orders` and surfaced via DQ (`zero_item_order_ids`).
+  - `COMPLETED` orders with mismatched `order_total` or missing dimension keys: quarantined via `ops_repo.quarantine_record` (`FACT_VALIDATION_ERROR` / `REFERENCE_ERROR`).
+  - `REFUNDED`, `CANCELLED`, and other statuses: excluded from `fact_sales` and counted in `status_summary` (no fabricated negative sales).
+  - Walk-in orders (`customer_id IS NULL`): map to `dim_customer` sentinel `0`; non-null missing customers fail lookup and quarantine instead of silently mapping to `0`.
+- **Next roadmap task:** `P2-3` (resolve existing dirty data / sequence drift) — **not started**.
