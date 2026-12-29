@@ -11,6 +11,7 @@ import pytest
         "batch.logging_config",
         "batch.ops_repo",
         "batch.generator",
+        "batch.replay_quarantine",
         "batch.customer_readers",
         "batch.customer_validators",
         "batch.order_readers",

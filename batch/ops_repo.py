@@ -9,6 +9,8 @@ from batch.logging_config import get_logger
 
 logger = get_logger(__name__)
 
+VALID_QUARANTINE_RESOLUTION_STATUSES = frozenset({"RESOLVED", "IGNORED"})
+
 
 def batch_already_completed(
     connection: Any,
@@ -222,5 +224,129 @@ def quarantine_record(
                 failure_type,
                 batch_id,
             ),
+        )
+        return bool(cursor.rowcount == 1)
+
+
+def _row_to_quarantine_dict(row: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "quarantine_id": row[0],
+        "source": row[1],
+        "source_record_id": row[2],
+        "raw_record": row[3],
+        "failure_reason": row[4],
+        "failure_type": row[5],
+        "batch_id": row[6],
+        "status": row[7],
+        "created_at": row[8],
+    }
+
+
+def list_quarantine_records(
+    connection: Any,
+    *,
+    status: str | None = "PENDING",
+    source: str | None = None,
+    batch_id: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """List quarantine records with bounded ``limit`` ordered by ``quarantine_id``."""
+    if limit <= 0:
+        raise ValueError("limit must be a positive integer")
+
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if status is not None:
+        clauses.append("status = %s")
+        params.append(status)
+    if source is not None:
+        clauses.append("source = %s")
+        params.append(source)
+    if batch_id is not None:
+        clauses.append("batch_id = %s")
+        params.append(batch_id)
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(limit)
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"""
+            SELECT
+                quarantine_id,
+                source,
+                source_record_id,
+                raw_record,
+                failure_reason,
+                failure_type,
+                batch_id,
+                status,
+                created_at
+            FROM pipeline_quarantine
+            {where_sql}
+            ORDER BY quarantine_id
+            LIMIT %s
+            """,
+            tuple(params),
+        )
+        return [_row_to_quarantine_dict(row) for row in cursor.fetchall()]
+
+
+def get_quarantine_record(
+    connection: Any,
+    quarantine_id: int,
+    *,
+    for_update: bool = False,
+) -> dict[str, Any] | None:
+    """Fetch a single quarantine record by ID, optionally locking it for replay."""
+    lock_clause = " FOR UPDATE" if for_update else ""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"""
+            SELECT
+                quarantine_id,
+                source,
+                source_record_id,
+                raw_record,
+                failure_reason,
+                failure_type,
+                batch_id,
+                status,
+                created_at
+            FROM pipeline_quarantine
+            WHERE quarantine_id = %s{lock_clause}
+            """,
+            (quarantine_id,),
+        )
+        row = cursor.fetchone()
+        return _row_to_quarantine_dict(row) if row is not None else None
+
+
+def update_quarantine_status(
+    connection: Any,
+    quarantine_id: int,
+    new_status: str,
+) -> bool:
+    """Transition a ``PENDING`` quarantine record to ``RESOLVED`` or ``IGNORED``.
+
+    Preserves ``raw_record``, ``failure_reason``, ``failure_type``, and
+    ``batch_id`` untouched. Returns True only if a ``PENDING`` row changed.
+    """
+    if new_status not in VALID_QUARANTINE_RESOLUTION_STATUSES:
+        raise ValueError(
+            f"Unsupported quarantine resolution status: {new_status!r}. "
+            "Expected 'RESOLVED' or 'IGNORED'."
+        )
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE pipeline_quarantine
+            SET status = %s
+            WHERE quarantine_id = %s
+              AND status = 'PENDING'
+            """,
+            (new_status, quarantine_id),
         )
         return bool(cursor.rowcount == 1)

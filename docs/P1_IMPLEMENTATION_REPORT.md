@@ -14,8 +14,19 @@
 | P1-1 — Shared DB helper, timeouts, retry, logging | Published (`origin/main`, fast-forward; `gh` CLI unavailable to inspect remote CI) | `92aaa71` |
 | P1-2 — Shared batch & quarantine repository | Published (`origin/main`, CI run `52466415049` passed) | `40b8eeb` |
 | P1-3 — Validation gaps & static `SAVEPOINT` | Published (`origin/main`, CI run `52523646049` passed) | `8e5a7df` |
-| P1-4 — Synthetic data generator & loader CLIs | Implemented locally (pending commit) | — |
-| P1-5 — Quarantine replay & resolution | Not started | — |
+| P1-4 — Synthetic data generator & loader CLIs | Published (`origin/main`, CI run `52526088138` passed) | `3d98954` |
+| P1-5 — Quarantine replay & resolution | Implemented locally (pending commit) | — |
+
+### P1-5 Implementation Decisions
+
+- **No schema migration required:** Reuses existing `pipeline_quarantine` columns (`quarantine_id`, `source`, `raw_record`, `batch_id`, `status IN ('PENDING', 'RESOLVED', 'IGNORED')`).
+- **Shared repository helpers (`batch/ops_repo.py`):** Added `list_quarantine_records` (bounded `LIMIT`), `get_quarantine_record` (optional `FOR UPDATE`), and `update_quarantine_status` (transitions `PENDING -> RESOLVED | IGNORED` without touching `raw_record`, `failure_reason`, `failure_type`, or `batch_id`).
+- **Replay CLI (`batch/replay_quarantine.py`):** Supports `--list`, `--ignore <id>`, and `--replay <id>` (with optional `--payload <json_file>` override and `--dry-run`). Routes `customer_batch` and `order_batch` through existing validators and loader record helpers inside a single transaction with `SELECT ... FOR UPDATE` and a static savepoint. `fact_sales_batch` is intentionally excluded from direct payload replay (rebuild from OLTP via `batch.load_fact_sales`).
+- **Usage examples:**
+  - `python -m batch.replay_quarantine --list --source order_batch --limit 20`
+  - `python -m batch.replay_quarantine --ignore 42`
+  - `python -m batch.replay_quarantine --replay 42 --payload corrected.json --dry-run`
+  - `python -m batch.replay_quarantine --replay 42 --payload corrected.json`
 
 ### P1-4 Implementation Decisions
 
