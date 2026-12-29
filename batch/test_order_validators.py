@@ -1,6 +1,5 @@
 from batch.order_validators import validate_order
 
-
 valid_registered_order = {
     "customer_id": 1,
     "store_id": 1,
@@ -140,9 +139,7 @@ missing_item_fields_order = {
     "store_id": 1,
     "status": "COMPLETED",
     "order_total": 450.00,
-    "items": [
-        {}
-    ],
+    "items": [{}],
 }
 
 

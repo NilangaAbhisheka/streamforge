@@ -1,17 +1,14 @@
 from pathlib import Path
 
+from psycopg.errors import UniqueViolation
+from psycopg.types.json import Jsonb
+
 from batch.connection import get_connection
 from batch.customer_readers import read_customers_from_csv
 from batch.customer_validators import validate_customer
-from psycopg.types.json import Jsonb
-from psycopg.errors import UniqueViolation
-
 
 CSV_FILE_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "data"
-    / "raw"
-    / "customers.csv"
+    Path(__file__).resolve().parent.parent / "data" / "raw" / "customers.csv"
 )
 
 
@@ -132,9 +129,7 @@ def process_customer_with_isolation(
     savepoint_name = "customer_insert"
 
     with connection.cursor() as cursor:
-        cursor.execute(
-            f"SAVEPOINT {savepoint_name}"
-        )
+        cursor.execute(f"SAVEPOINT {savepoint_name}")
 
     try:
         load_valid_customer(
@@ -143,21 +138,15 @@ def process_customer_with_isolation(
         )
 
         with connection.cursor() as cursor:
-            cursor.execute(
-                f"RELEASE SAVEPOINT {savepoint_name}"
-            )
+            cursor.execute(f"RELEASE SAVEPOINT {savepoint_name}")
 
         return True
 
     except UniqueViolation:
         with connection.cursor() as cursor:
-            cursor.execute(
-                f"ROLLBACK TO SAVEPOINT {savepoint_name}"
-            )
+            cursor.execute(f"ROLLBACK TO SAVEPOINT {savepoint_name}")
 
-        failure_reason = (
-            f"email already exists: {customer['email']}"
-        )
+        failure_reason = f"email already exists: {customer['email']}"
 
         quarantine_record(
             connection,
@@ -168,9 +157,7 @@ def process_customer_with_isolation(
         )
 
         with connection.cursor() as cursor:
-            cursor.execute(
-                f"RELEASE SAVEPOINT {savepoint_name}"
-            )
+            cursor.execute(f"RELEASE SAVEPOINT {savepoint_name}")
 
         return False
 
@@ -180,9 +167,7 @@ def load_customers(customers, batch_id):
 
     try:
         if batch_already_completed(connection, batch_id):
-            print(
-                f"Batch {batch_id} already completed. Skipping."
-            )
+            print(f"Batch {batch_id} already completed. Skipping.")
             return
 
         records_received = len(customers)
@@ -238,10 +223,7 @@ def load_customers(customers, batch_id):
                 else:
                     database_quarantined += 1
 
-            records_quarantined = (
-                len(invalid_customers)
-                + database_quarantined
-            )
+            records_quarantined = len(invalid_customers) + database_quarantined
 
             complete_batch(
                 connection,
@@ -250,20 +232,10 @@ def load_customers(customers, batch_id):
                 records_quarantined,
             )
 
-        print(
-            f"Batch {batch_id} completed successfully."
-        )
-        print(
-            f"Records received: {records_received}"
-        )
-        print(
-            f"Records successfully processed: "
-            f"{records_processed}"
-        )
-        print(
-            f"Records quarantined: "
-            f"{records_quarantined}"
-        )
+        print(f"Batch {batch_id} completed successfully.")
+        print(f"Records received: {records_received}")
+        print(f"Records successfully processed: {records_processed}")
+        print(f"Records quarantined: {records_quarantined}")
 
     except Exception as error:
         print(f"Batch {batch_id} failed.")
@@ -275,9 +247,7 @@ def load_customers(customers, batch_id):
 
 
 if __name__ == "__main__":
-    customers = read_customers_from_csv(
-        CSV_FILE_PATH
-    )
+    customers = read_customers_from_csv(CSV_FILE_PATH)
 
     load_customers(
         customers,

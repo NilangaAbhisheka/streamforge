@@ -3,6 +3,16 @@ __pycache__/
 *.py[cod]
 .venv/
 
+# Testing and tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Packaging / build artifacts
+build/
+dist/
+*.egg-info/
+
 # Environment variables
 .env
 

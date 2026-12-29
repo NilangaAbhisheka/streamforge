@@ -1,18 +1,13 @@
 from pathlib import Path
 
-from batch.connection import get_connection
-from batch.order_readers import read_orders_from_json
-from batch.order_validators import validate_order
 from psycopg.errors import ForeignKeyViolation
 from psycopg.types.json import Jsonb
 
+from batch.connection import get_connection
+from batch.order_readers import read_orders_from_json
+from batch.order_validators import validate_order
 
-JSON_FILE_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "data"
-    / "raw"
-    / "orders.json"
-)
+JSON_FILE_PATH = Path(__file__).resolve().parent.parent / "data" / "raw" / "orders.json"
 
 
 def batch_already_completed(connection, batch_id):
@@ -202,9 +197,7 @@ def process_order(
     validation_result = validate_order(order)
 
     if not validation_result["valid"]:
-        failure_reason = "; ".join(
-            validation_result["errors"]
-        )
+        failure_reason = "; ".join(validation_result["errors"])
 
         quarantine_order(
             connection,
@@ -222,15 +215,11 @@ def process_order(
     ):
         return "SKIPPED"
 
-    savepoint_name = (
-        f"order_{order['order_id']}_savepoint"
-    )
+    savepoint_name = f"order_{order['order_id']}_savepoint"
 
     try:
         with connection.cursor() as cursor:
-            cursor.execute(
-                f"SAVEPOINT {savepoint_name}"
-            )
+            cursor.execute(f"SAVEPOINT {savepoint_name}")
 
         insert_order(
             connection,
@@ -243,17 +232,13 @@ def process_order(
         )
 
         with connection.cursor() as cursor:
-            cursor.execute(
-                f"RELEASE SAVEPOINT {savepoint_name}"
-            )
+            cursor.execute(f"RELEASE SAVEPOINT {savepoint_name}")
 
         return "PROCESSED"
 
     except ForeignKeyViolation as error:
         with connection.cursor() as cursor:
-            cursor.execute(
-                f"ROLLBACK TO SAVEPOINT {savepoint_name}"
-            )
+            cursor.execute(f"ROLLBACK TO SAVEPOINT {savepoint_name}")
 
         quarantine_order(
             connection,
@@ -264,9 +249,7 @@ def process_order(
         )
 
         with connection.cursor() as cursor:
-            cursor.execute(
-                f"RELEASE SAVEPOINT {savepoint_name}"
-            )
+            cursor.execute(f"RELEASE SAVEPOINT {savepoint_name}")
 
         return "QUARANTINED"
 
@@ -287,10 +270,7 @@ def load_orders(
             connection,
             batch_id,
         ):
-            print(
-                f"Batch {batch_id} already completed. "
-                "Skipping."
-            )
+            print(f"Batch {batch_id} already completed. Skipping.")
             return
 
         start_batch(
@@ -317,9 +297,7 @@ def load_orders(
 
         if (
             records_received
-            != records_processed
-            + records_quarantined
-            + records_skipped
+            != records_processed + records_quarantined + records_skipped
         ):
             raise RuntimeError(
                 "Batch reconciliation failed: "
@@ -337,29 +315,16 @@ def load_orders(
 
         connection.commit()
 
-        print(
-            f"Batch {batch_id} completed successfully."
-        )
-        print(
-            f"Records received: {records_received}"
-        )
-        print(
-            "Records successfully processed: "
-            f"{records_processed}"
-        )
-        print(
-            f"Records quarantined: {records_quarantined}"
-        )
-        print(
-            f"Records skipped: {records_skipped}"
-        )
+        print(f"Batch {batch_id} completed successfully.")
+        print(f"Records received: {records_received}")
+        print(f"Records successfully processed: {records_processed}")
+        print(f"Records quarantined: {records_quarantined}")
+        print(f"Records skipped: {records_skipped}")
 
     except Exception as error:
         connection.rollback()
 
-        print(
-            f"Batch {batch_id} failed."
-        )
+        print(f"Batch {batch_id} failed.")
         print(f"Error: {error}")
 
         raise
@@ -369,9 +334,7 @@ def load_orders(
 
 
 if __name__ == "__main__":
-    orders = read_orders_from_json(
-        JSON_FILE_PATH
-    )
+    orders = read_orders_from_json(JSON_FILE_PATH)
 
     load_orders(
         orders,

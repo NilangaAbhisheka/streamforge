@@ -4,13 +4,7 @@ from batch.connection import get_connection
 from batch.load_orders import load_orders
 from batch.order_readers import read_orders_from_json
 
-
-JSON_FILE_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "data"
-    / "raw"
-    / "orders.json"
-)
+JSON_FILE_PATH = Path(__file__).resolve().parent.parent / "data" / "raw" / "orders.json"
 
 
 def get_order(order_id):
@@ -80,13 +74,11 @@ def get_quarantine_count(order_id):
 
 
 if __name__ == "__main__":
-    orders = read_orders_from_json(
-        JSON_FILE_PATH
-    )
+    orders = read_orders_from_json(JSON_FILE_PATH)
 
     load_orders(
-    orders,
-    "ORDER-BATCH-002",
+        orders,
+        "ORDER-BATCH-002",
     )
 
     order_1001 = get_order(1001)

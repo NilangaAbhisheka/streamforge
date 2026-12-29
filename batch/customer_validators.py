@@ -20,6 +20,7 @@ def validate_customer(customer):
         "errors": errors,
     }
 
+
 if __name__ == "__main__":
     test_customers = [
         {

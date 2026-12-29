@@ -20,10 +20,7 @@ from pathlib import Path
 
 from batch.connection import get_connection
 
-
-MIGRATIONS_DIR = (
-    Path(__file__).resolve().parent.parent / "sql" / "migrations"
-)
+MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "sql" / "migrations"
 
 CREATE_TRACKING_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -43,12 +40,11 @@ def compute_checksum(sql_text: str) -> str:
 def discover_migrations(migrations_dir: Path = MIGRATIONS_DIR) -> list[Path]:
     """Return migration SQL files sorted deterministically by filename."""
     if not migrations_dir.exists():
-        raise FileNotFoundError(
-            f"Migrations directory not found: {migrations_dir}"
-        )
+        raise FileNotFoundError(f"Migrations directory not found: {migrations_dir}")
 
     return sorted(
-        path for path in migrations_dir.iterdir()
+        path
+        for path in migrations_dir.iterdir()
         if path.is_file() and path.suffix == ".sql"
     )
 
@@ -82,9 +78,7 @@ def apply_migrations(
         applied = get_applied_migrations(connection)
     else:
         with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT to_regclass('public.schema_migrations')"
-            )
+            cursor.execute("SELECT to_regclass('public.schema_migrations')")
             exists = cursor.fetchone()[0] is not None
         applied = get_applied_migrations(connection) if exists else {}
 

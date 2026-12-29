@@ -1,6 +1,5 @@
 from decimal import Decimal
 
-
 VALID_ORDER_STATUSES = {
     "PENDING",
     "COMPLETED",
@@ -33,9 +32,7 @@ def validate_order(order):
     if not status:
         errors.append("status is missing")
     elif status not in VALID_ORDER_STATUSES:
-        errors.append(
-            f"invalid order status: {status}"
-        )
+        errors.append(f"invalid order status: {status}")
 
     # Order total is required and cannot be negative.
     if order_total is None:
@@ -45,9 +42,7 @@ def validate_order(order):
             order_total = Decimal(str(order_total))
 
             if order_total < 0:
-                errors.append(
-                    "order_total cannot be negative"
-                )
+                errors.append("order_total cannot be negative")
 
         except Exception:
             errors.append("order_total is invalid")
@@ -62,9 +57,7 @@ def validate_order(order):
             item_errors = validate_order_item(item)
 
             for error in item_errors:
-                errors.append(
-                    f"item {index}: {error}"
-                )
+                errors.append(f"item {index}: {error}")
 
     # Validate the relationship between the order total
     # and its items only when the required data is valid.
@@ -72,36 +65,24 @@ def validate_order(order):
         order_total is not None
         and isinstance(items, list)
         and items
-        and all(
-            isinstance(item, dict)
-            for item in items
-        )
+        and all(isinstance(item, dict) for item in items)
     ):
         item_validation_errors = []
 
         for item in items:
-            item_validation_errors.extend(
-                validate_order_item(item)
-            )
+            item_validation_errors.extend(validate_order_item(item))
 
         if not item_validation_errors:
             calculated_total = Decimal("0.00")
 
             for item in items:
                 quantity = item["quantity"]
-                unit_price = Decimal(
-                    str(item["unit_price"])
-                )
+                unit_price = Decimal(str(item["unit_price"]))
 
-                calculated_total += (
-                    Decimal(quantity) * unit_price
-                )
+                calculated_total += Decimal(quantity) * unit_price
 
             if order_total != calculated_total:
-                errors.append(
-                    "order_total does not match "
-                    "calculated item total"
-                )
+                errors.append("order_total does not match calculated item total")
 
     return {
         "valid": len(errors) == 0,
@@ -136,9 +117,7 @@ def validate_order_item(item):
             unit_price = Decimal(str(unit_price))
 
             if unit_price <= 0:
-                errors.append(
-                    "unit_price must be greater than zero"
-                )
+                errors.append("unit_price must be greater than zero")
 
         except Exception:
             errors.append("unit_price is invalid")

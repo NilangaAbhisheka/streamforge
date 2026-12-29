@@ -1,10 +1,10 @@
 import json
 from decimal import Decimal
 
-from batch.connection import get_connection
 from psycopg.errors import ForeignKeyViolation
 from psycopg.types.json import Jsonb
 
+from batch.connection import get_connection
 
 PIPELINE_NAME = "fact_sales_batch"
 SAVEPOINT_NAME = "fact_order_savepoint"
@@ -189,10 +189,7 @@ def calculate_order_total(items):
     total = Decimal("0.00")
 
     for item in items:
-        total += (
-            Decimal(item["quantity"])
-            * Decimal(str(item["unit_price"]))
-        )
+        total += Decimal(item["quantity"]) * Decimal(str(item["unit_price"]))
 
     return total
 
@@ -212,8 +209,7 @@ def get_product_key(connection, product_id):
 
         if row is None:
             raise ValueError(
-                f"Product dimension lookup failed "
-                f"for product_id={product_id}"
+                f"Product dimension lookup failed for product_id={product_id}"
             )
 
         return row[0]
@@ -237,8 +233,7 @@ def get_customer_key(connection, customer_id):
 
         if row is None:
             raise ValueError(
-                f"Customer dimension lookup failed "
-                f"for customer_id={customer_id}"
+                f"Customer dimension lookup failed for customer_id={customer_id}"
             )
 
         return row[0]
@@ -258,10 +253,7 @@ def get_store_key(connection, store_id):
         row = cursor.fetchone()
 
         if row is None:
-            raise ValueError(
-                f"Store dimension lookup failed "
-                f"for store_id={store_id}"
-            )
+            raise ValueError(f"Store dimension lookup failed for store_id={store_id}")
 
         return row[0]
 
@@ -282,10 +274,7 @@ def get_date_key(connection, order_timestamp):
         row = cursor.fetchone()
 
         if row is None:
-            raise ValueError(
-                f"Date dimension lookup failed "
-                f"for date={order_date}"
-            )
+            raise ValueError(f"Date dimension lookup failed for date={order_date}")
 
         return row[0]
 
@@ -301,10 +290,7 @@ def insert_fact_row(
     quantity,
     unit_price,
 ):
-    sales_amount = (
-        Decimal(quantity)
-        * Decimal(str(unit_price))
-    )
+    sales_amount = Decimal(quantity) * Decimal(str(unit_price))
 
     with connection.cursor() as cursor:
         cursor.execute(
@@ -382,14 +368,9 @@ def process_order(
         formatted_items,
     )
 
-    calculated_total = calculate_order_total(
-        formatted_items
-    )
+    calculated_total = calculate_order_total(formatted_items)
 
-    if (
-        Decimal(str(order_total))
-        != calculated_total
-    ):
+    if Decimal(str(order_total)) != calculated_total:
         quarantine_order(
             connection,
             order_id,
@@ -456,13 +437,9 @@ def load_fact_sales(batch_id):
     connection = get_connection()
 
     try:
-        completed_orders = get_completed_orders(
-            connection
-        )
+        completed_orders = get_completed_orders(connection)
 
-        records_received = len(
-            completed_orders
-        )
+        records_received = len(completed_orders)
 
         records_processed = 0
         records_quarantined = 0
@@ -472,10 +449,7 @@ def load_fact_sales(batch_id):
             connection,
             batch_id,
         ):
-            print(
-                f"Batch {batch_id} already completed. "
-                "Skipping."
-            )
+            print(f"Batch {batch_id} already completed. Skipping.")
             return
 
         start_batch(
@@ -487,9 +461,7 @@ def load_fact_sales(batch_id):
         for order in completed_orders:
             try:
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        f"SAVEPOINT {SAVEPOINT_NAME}"
-                    )
+                    cursor.execute(f"SAVEPOINT {SAVEPOINT_NAME}")
 
                 result = process_order(
                     connection,
@@ -498,10 +470,7 @@ def load_fact_sales(batch_id):
                 )
 
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        f"RELEASE SAVEPOINT "
-                        f"{SAVEPOINT_NAME}"
-                    )
+                    cursor.execute(f"RELEASE SAVEPOINT {SAVEPOINT_NAME}")
 
                 if result == "PROCESSED":
                     records_processed += 1
@@ -517,10 +486,7 @@ def load_fact_sales(batch_id):
                 ValueError,
             ) as error:
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        f"ROLLBACK TO SAVEPOINT "
-                        f"{SAVEPOINT_NAME}"
-                    )
+                    cursor.execute(f"ROLLBACK TO SAVEPOINT {SAVEPOINT_NAME}")
 
                 order_id = order[0]
                 items = get_order_items(
@@ -553,18 +519,13 @@ def load_fact_sales(batch_id):
                 )
 
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        f"RELEASE SAVEPOINT "
-                        f"{SAVEPOINT_NAME}"
-                    )
+                    cursor.execute(f"RELEASE SAVEPOINT {SAVEPOINT_NAME}")
 
                 records_quarantined += 1
 
         if (
             records_received
-            != records_processed
-            + records_quarantined
-            + records_skipped
+            != records_processed + records_quarantined + records_skipped
         ):
             raise RuntimeError(
                 "Fact batch reconciliation failed: "
@@ -582,35 +543,17 @@ def load_fact_sales(batch_id):
 
         connection.commit()
 
-        print(
-            f"Batch {batch_id} completed successfully."
-        )
-        print(
-            f"Completed orders received: "
-            f"{records_received}"
-        )
-        print(
-            f"Orders successfully processed: "
-            f"{records_processed}"
-        )
-        print(
-            f"Orders quarantined: "
-            f"{records_quarantined}"
-        )
-        print(
-            f"Orders skipped: "
-            f"{records_skipped}"
-        )
+        print(f"Batch {batch_id} completed successfully.")
+        print(f"Completed orders received: {records_received}")
+        print(f"Orders successfully processed: {records_processed}")
+        print(f"Orders quarantined: {records_quarantined}")
+        print(f"Orders skipped: {records_skipped}")
 
     except Exception as error:
         connection.rollback()
 
-        print(
-            f"Batch {batch_id} failed."
-        )
-        print(
-            f"Error: {error}"
-        )
+        print(f"Batch {batch_id} failed.")
+        print(f"Error: {error}")
 
         raise
 
@@ -619,6 +562,4 @@ def load_fact_sales(batch_id):
 
 
 if __name__ == "__main__":
-    load_fact_sales(
-        "FACT-BATCH-001"
-    )
+    load_fact_sales("FACT-BATCH-001")

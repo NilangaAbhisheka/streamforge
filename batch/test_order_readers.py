@@ -2,27 +2,16 @@ from pathlib import Path
 
 from batch.order_readers import read_orders_from_json
 
-
-JSON_FILE_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "data"
-    / "raw"
-    / "orders.json"
-)
+JSON_FILE_PATH = Path(__file__).resolve().parent.parent / "data" / "raw" / "orders.json"
 
 
 if __name__ == "__main__":
-    orders = read_orders_from_json(
-        JSON_FILE_PATH
-    )
+    orders = read_orders_from_json(JSON_FILE_PATH)
 
     print(f"Orders read: {len(orders)}")
 
     for order in orders:
-        print(
-            f"Order {order.get('order_id')}: "
-            f"{len(order.get('items', []))} item(s)"
-        )
+        print(f"Order {order.get('order_id')}: {len(order.get('items', []))} item(s)")
 
     assert len(orders) == 5
 

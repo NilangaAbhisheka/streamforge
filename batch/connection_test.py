@@ -3,7 +3,6 @@ import os
 import psycopg
 from dotenv import load_dotenv
 
-
 load_dotenv()
 
 
@@ -19,7 +18,9 @@ def main():
     with connection:
         with connection.cursor() as cursor:
             cursor.execute("SELECT current_database(), version();")
-            database, version = cursor.fetchone()
+            row = cursor.fetchone()
+            assert row is not None
+            database, version = row
 
             print(f"Database: {database}")
             print(f"PostgreSQL: {version}")
