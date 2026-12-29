@@ -1,0 +1,163 @@
+# StreamForge — P1 Implementation Report (P1-1 through P1-5)
+
+> **Status:** Grounded planning document based on repository state at commit `5db2b0af57c46012b168ebdbe751e33868cee666` (P0 complete and published to `origin/main`).
+>
+> **Companion Reference:** [`docs/PROJECT_HANDOVER.md`](PROJECT_HANDOVER.md) (preserved untouched).
+
+---
+
+## 1. Baseline Confirmation
+
+P0 is complete and published on `origin/main`:
+
+- **P0-1 (`4334b06`):** Reproducible PostgreSQL 17 schema (`sql/schema.sql`), reference seeds (`sql/seed.sql`), reconciled `warehouse/fact_sales.sql` (`order_item_id` + `fact_sales_order_item_unique`), and Compose port isolation (`${STREAMFORGE_HOST_PORT:-5433}:5432` + `pg_isready` health check).
+- **P0-2 (`c106de7`):** `pyproject.toml`, explicit `batch.*` package imports, verified wheel build and isolated install.
+- **P0-3 (`ed5c264`):** Versioned SQL baseline migration (`sql/migrations/001_initial_schema.sql`) and transactional runner (`batch/migrate.py`).
+- **P0-4 (`5db2b0a`):** `pytest` (`tests/unit/`, `tests/integration/` with test-DB identity guard), Ruff, mypy, `.gitignore` cache rules, and GitHub Actions CI workflow (`.github/workflows/ci.yml`).
+
+### What P1 Still Needs to Address (Confirmed Current Defects)
+
+- `batch/connection.py` has no env validation, no connection/statement timeouts, and no bounded connection retry/backoff.
+- All three loaders (`load_customers.py`, `load_orders.py`, `load_fact_sales.py`) use bare `print()` statements instead of structured logging.
+- Batch/quarantine SQL helpers (`batch_already_completed`, `start_batch`, `complete_batch`, `fail_batch`, `quarantine_record`/`quarantine_order`) are duplicated with drift across all three loaders; `fail_batch` in `load_orders.py` is dead code, and rollbacks erase `STARTED` rows.
+- `batch/load_customers.py` omits `records_skipped`, passes `source_record_id=None`, lacks `ON CONFLICT` in quarantine inserts, and inserts blank emails as `""` instead of `NULL`.
+- `batch/load_orders.py` interpolates unvalidated `order['order_id']` directly into `SAVEPOINT order_{order['order_id']}_savepoint`.
+- `batch/order_validators.py` accepts missing/invalid `order_id`, accepts `bool` values as `int`, and appends a spurious total-mismatch error on non-numeric `order_total`.
+- `batch/generator.py` and `batch/pipeline.py` are still `0 B` placeholders; loaders hardcode `BATCH-009`, `ORDER-BATCH-001`, and `FACT-BATCH-001`.
+- No CLI or workflow exists to inspect, resolve, or replay the `PENDING` records in `pipeline_quarantine`.
+
+---
+
+## 2. Task-by-Task Plan (P1-1 through P1-5)
+
+### P1-1 — Shared DB Helper, Structured Logging, Timeouts & Retry
+
+| Area | Details |
+|---|---|
+| **Current state** | `batch/connection.py` calls `load_dotenv()` and forwards raw `os.getenv(...)` values to `psycopg.connect()` with no validation, timeouts, or retries. Loaders use `print()`. |
+| **Gap analysis** | Missing env vars fail with opaque driver errors; hung DBs can block indefinitely; transient startup/network blips abort immediately; no structured logging exists. |
+| **Relevant files** | `batch/connection.py`, `batch/logging_config.py` (new), `batch/load_customers.py`, `batch/load_orders.py`, `batch/load_fact_sales.py`, `.env.example`, `tests/unit/test_connection.py` (new), `tests/unit/test_logging_config.py` (new). |
+| **Dependencies** | None (first P1 task). |
+| **Implementation approach** | Validate `POSTGRES_*` + optional timeout/retry env vars into a typed `DatabaseConfig` dataclass (never logging passwords). Pass `connect_timeout` and PostgreSQL `options="-c statement_timeout=<ms>"` to `psycopg.connect()`. Retry only transient connection-establishment failures (e.g., `ConnectionTimeout`, `OperationalError` with transient SQLSTATE `08xxx`/`57P03`/`53300`) with bounded exponential backoff. Never retry SQL statements or transactions. Add stdlib `logging` helper avoiding duplicate handlers. Replace operational `print()` calls in the three loaders with logger calls. |
+| **Data integrity** | Zero schema changes; connection-only retries cannot duplicate writes. Existing transaction boundaries stay untouched. |
+| **Testing** | Unit tests for config validation, credential redaction, timeout propagation, transient retry + backoff, retry exhaustion, non-retryable auth errors, logging idempotency; existing integration tests remain green. |
+| **Acceptance criteria** | Invalid/missing env vars fail clearly without leaking passwords; transient connection failures retry with bounded backoff; non-transient errors fail immediately; structured logs emitted without duplicate handlers; all unit/integration tests pass. |
+| **Complexity** | Small |
+| **Risks** | Over-broad retry classification could hide misconfiguration (mitigated by explicit SQLSTATE allowlist and excluding auth/config errors). |
+
+---
+
+### P1-2 — Shared Batch & Quarantine Repository
+
+| Area | Details |
+|---|---|
+| **Current state** | Each loader re-implements `batch_already_completed`, `start_batch`, `complete_batch`, and quarantine inserts independently. `load_orders.py` defines an unused `fail_batch`. |
+| **Gap analysis** | Inconsistent `records_skipped` handling (`load_customers.py` omits it), inconsistent `ON CONFLICT` behavior in quarantine inserts, and unhandled exceptions roll back `STARTED` rows so no `FAILED` audit row persists. |
+| **Relevant files** | `batch/ops_repo.py` (new), `batch/load_customers.py`, `batch/load_orders.py`, `batch/load_fact_sales.py`, `tests/integration/test_ops_repo_integration.py` (new). |
+| **Dependencies** | P1-1 (uses shared connection helper and structured logging). |
+| **Implementation approach** | Extract shared `batch_already_completed`, `start_batch`, `complete_batch`, `fail_batch`, and `quarantine_record` helpers into `batch/ops_repo.py`. Record `FAILED` status cleanly via a separate short transaction (or post-rollback update) so failures persist without corrupting data rollbacks. Standardize `source_record_id` and `ON CONFLICT` handling. |
+| **Data integrity** | Zero table DDL changes required (existing `pipeline_batches` already supports `STARTED`/`COMPLETED`/`FAILED` and `records_skipped`). |
+| **Testing** | Integration tests covering duplicate batch skip, `STARTED -> COMPLETED`, `STARTED -> FAILED` persistence on forced exception, and quarantine conflict handling. |
+| **Acceptance criteria** | All three loaders delegate batch/quarantine operations to `batch/ops_repo.py`; `FAILED` runs persist after rollback; duplicate completed batches skip idempotently. |
+| **Complexity** | Medium |
+| **Risks** | Opening a separate connection/tx in error paths must close cleanly even if the DB itself is down. |
+
+---
+
+### P1-3 — Validation Gaps & `SAVEPOINT` Safety
+
+| Area | Details |
+|---|---|
+| **Current state** | `batch/order_validators.py` validates core order fields and `Decimal` totals. `batch/customer_validators.py` checks `customer_name` and optional email regex. |
+| **Gap analysis** | Confirmed defects: (1) `order_id` is never validated, and `load_orders.py` interpolates it via `f"SAVEPOINT order_{order['order_id']}_savepoint"` (SQL syntax/injection risk); (2) `bool` passes `isinstance(x, int)` for IDs/quantities; (3) invalid non-numeric `order_total` triggers a spurious mismatch error; (4) blank customer emails stay `""` instead of `NULL`. |
+| **Relevant files** | `batch/order_validators.py`, `batch/customer_validators.py`, `batch/customer_readers.py`, `batch/load_customers.py`, `batch/load_orders.py`, `tests/unit/test_validators.py`. |
+| **Dependencies** | P1-1 (logging). Can run immediately after P1-2 (or `SAVEPOINT` fix earlier if processing untrusted inputs). |
+| **Implementation approach** | Add explicit `order_id` positive-integer validation (`not isinstance(v, bool)`), helper `_is_positive_int(v)`, guard total comparison on successful `Decimal` parse, normalize blank customer emails to `None`, and replace dynamic `SAVEPOINT` names with a constant name (`SAVEPOINT order_savepoint`) since savepoints are scoped per loop iteration. Keep hand-written validators (Pydantic v2 is unnecessary at current complexity). |
+| **Data integrity** | Prevents malformed `order_id` SQL errors and blank-email `UNIQUE` collisions (`NULL`s are distinct in PostgreSQL). |
+| **Testing** | Unit tests for missing/string/SQL-injection `order_id`, `bool` IDs/quantities, non-numeric `order_total`, blank email -> `None`, plus regression tests for all existing valid/invalid cases. |
+| **Acceptance criteria** | Zero dynamic SQL identifier interpolation remains in loaders; malformed inputs quarantine cleanly; valid records continue loading identically. |
+| **Complexity** | Small–Medium |
+| **Risks** | Changing existing `load_customers` blank-email behavior should be checked against downstream expectations (live DB already permits nullable `email`). |
+
+---
+
+### P1-4 — Parameterized CLI & Synthetic Data Generator
+
+| Area | Details |
+|---|---|
+| **Current state** | `batch/generator.py` is `0 B`. Loaders hardcode `BATCH-009`, `ORDER-BATCH-001`, `FACT-BATCH-001` and fixed file paths in `if __name__ == "__main__":`. |
+| **Gap analysis** | Cannot generate reproducible test/demo volumes or run loaders for arbitrary batches/files without editing source code. |
+| **Relevant files** | `batch/generator.py`, `batch/load_customers.py`, `batch/load_orders.py`, `batch/load_fact_sales.py`, `tests/unit/test_generator.py` (new). |
+| **Dependencies** | P1-1, P1-2, P1-3. |
+| **Implementation approach** | Implement deterministic `batch/generator.py` using stdlib `random.Random(seed)` + `argparse` (`--seed`, `--customers`, `--orders`, `--defect-rate`, `--output-dir`). Add lightweight `argparse` CLIs (`--batch-id`, `--input`, `--run-date` where applicable) to the three loaders while preserving their Python function signatures. |
+| **Data integrity** | Generator writes only to target output directory; loaders keep idempotency and batch tracking. |
+| **Testing** | Unit tests confirming fixed-seed determinism, expected counts, controlled defect injection, and CLI argument parsing. |
+| **Acceptance criteria** | Same seed produces byte-identical outputs; loaders run via `python -m batch.load_* --batch-id ... --input ...` with no hardcoded batch IDs required. |
+| **Complexity** | Medium |
+| **Risks** | Keep generated `product_id`/`store_id` aligned with seeded reference IDs (`1, 4, 5, 6` and `1, 2, 3`). |
+
+---
+
+### P1-5 — Quarantine Replay & Resolution
+
+| Area | Details |
+|---|---|
+| **Current state** | `pipeline_quarantine` exists with `status IN ('PENDING', 'RESOLVED', 'IGNORED')`, `raw_record JSONB`, `failure_reason`, and `failure_type`. No CLI or workflow exists to inspect or resolve rows. |
+| **Gap analysis** | Quarantined rows remain `PENDING` indefinitely. |
+| **Relevant files** | `batch/replay_quarantine.py` (new), `batch/ops_repo.py`, `tests/integration/test_replay_integration.py` (new). |
+| **Dependencies** | P1-2 (`ops_repo.py`), P1-3 (safe validation & savepoints). |
+| **Implementation approach** | Provide a focused `argparse` CLI supporting `--list` (pending rows), `--ignore <id>`, and `--replay <id>` (re-validates and re-loads corrected payload via existing loader helper, then marks `RESOLVED` atomically). |
+| **Data integrity** | Transitions status cleanly; idempotent loader checks prevent duplicates if replayed twice. |
+| **Testing** | Integration tests: quarantine bad record -> ignore path -> replay corrected record -> verify `RESOLVED` and zero duplicates on repeat replay. |
+| **Acceptance criteria** | Pending rows inspectable via CLI; corrected records load cleanly and move to `RESOLVED`; ignored rows move to `IGNORED`; re-running replay never duplicates rows. |
+| **Complexity** | Medium |
+| **Risks** | Ensure replay never runs unvalidated raw JSON directly against SQL without passing through validators first. |
+
+---
+
+## 3. Recommended Sequence & Dependencies
+
+```text
+P1-1 (Connection, Logging, Timeouts, Retry)
+  ├──► P1-2 (Shared ops_repo: batch & quarantine)
+  │       ├──► P1-5 (Quarantine replay & resolution)
+  │       └──► P1-4 (CLI & deterministic generator)
+  └──► P1-3 (Validation fixes & static SAVEPOINT)
+          ├──► P1-4
+          └──► P1-5
+```
+
+- **Default order:** `P1-1 → P1-2 → P1-3 → P1-4 → P1-5`.
+- **Execution-safety priority note:** If untrusted order JSON will be loaded before P1-3, pull the 1-line `SAVEPOINT` fix (static name in `load_orders.py`) forward immediately.
+
+---
+
+## 4. Architecture Impact
+
+P1 keeps StreamForge's existing local-first architecture intact:
+- Python remains the ingestion and business-logic layer (`batch.*`).
+- PostgreSQL 17 remains the sole persistent store with versioned SQL migrations (`sql/migrations/`).
+- No new heavy runtime dependencies or external services are introduced.
+
+---
+
+## 5. Deferred Work (P2+)
+
+Explicitly out of scope for P1:
+- Automated dimension sync & SCD strategy (`P2-1`).
+- dbt Core / set-based `fact_sales` rewrite & marts (`P2-2`, `P3-1`).
+- Unified orchestrator (`batch/pipeline.py` CLI, Dagster/Airflow) (`P4`).
+- Metrics dashboards / alerting (`P5`), analytics/ML consumption (`P6`), Dockerfile/deployment (`P7`).
+- Kafka, Spark, Kubernetes, or cloud infrastructure.
+
+---
+
+## 6. P1 Completion Definition
+
+P1 is complete when:
+1. All loaders use shared validated connection config, timeouts, transient-only connection retries, and structured logging (`P1-1`).
+2. All loaders share `batch/ops_repo.py` and persist `FAILED` batch statuses cleanly (`P1-2`).
+3. Zero dynamic `SAVEPOINT` interpolation and zero known `order_validators.py` defects remain (`P1-3`).
+4. Loaders accept CLI parameters and `batch/generator.py` produces deterministic synthetic batches (`P1-4`).
+5. Quarantined records can be inspected, ignored, or replayed idempotently to `RESOLVED` (`P1-5`).
+6. Ruff, mypy, unit tests, and isolated PostgreSQL 17 integration tests all pass.

@@ -8,6 +8,7 @@ import pytest
     "module_name",
     [
         "batch.connection",
+        "batch.logging_config",
         "batch.customer_readers",
         "batch.customer_validators",
         "batch.order_readers",

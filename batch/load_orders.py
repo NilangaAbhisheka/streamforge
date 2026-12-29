@@ -4,8 +4,11 @@ from psycopg.errors import ForeignKeyViolation
 from psycopg.types.json import Jsonb
 
 from batch.connection import get_connection
+from batch.logging_config import configure_logging, get_logger
 from batch.order_readers import read_orders_from_json
 from batch.order_validators import validate_order
+
+logger = get_logger(__name__)
 
 JSON_FILE_PATH = Path(__file__).resolve().parent.parent / "data" / "raw" / "orders.json"
 
@@ -270,7 +273,7 @@ def load_orders(
             connection,
             batch_id,
         ):
-            print(f"Batch {batch_id} already completed. Skipping.")
+            logger.info("batch_skipped batch_id=%s reason=already_completed", batch_id)
             return
 
         start_batch(
@@ -315,18 +318,19 @@ def load_orders(
 
         connection.commit()
 
-        print(f"Batch {batch_id} completed successfully.")
-        print(f"Records received: {records_received}")
-        print(f"Records successfully processed: {records_processed}")
-        print(f"Records quarantined: {records_quarantined}")
-        print(f"Records skipped: {records_skipped}")
+        logger.info(
+            "batch_completed batch_id=%s received=%s processed=%s "
+            "quarantined=%s skipped=%s",
+            batch_id,
+            records_received,
+            records_processed,
+            records_quarantined,
+            records_skipped,
+        )
 
-    except Exception as error:
+    except Exception:
         connection.rollback()
-
-        print(f"Batch {batch_id} failed.")
-        print(f"Error: {error}")
-
+        logger.exception("batch_failed batch_id=%s", batch_id)
         raise
 
     finally:
@@ -334,6 +338,7 @@ def load_orders(
 
 
 if __name__ == "__main__":
+    configure_logging()
     orders = read_orders_from_json(JSON_FILE_PATH)
 
     load_orders(

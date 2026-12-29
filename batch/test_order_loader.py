@@ -46,7 +46,9 @@ def get_order_item_count(order_id):
                 (order_id,),
             )
 
-            return cursor.fetchone()[0]
+            row = cursor.fetchone()
+            assert row is not None
+            return row[0]
 
     finally:
         connection.close()
@@ -67,7 +69,9 @@ def get_quarantine_count(order_id):
                 (str(order_id),),
             )
 
-            return cursor.fetchone()[0]
+            row = cursor.fetchone()
+            assert row is not None
+            return row[0]
 
     finally:
         connection.close()
