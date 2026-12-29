@@ -1,3 +1,5 @@
+import argparse
+import sys
 from decimal import Decimal
 
 from psycopg.errors import ForeignKeyViolation
@@ -467,6 +469,28 @@ def load_fact_sales(batch_id):
         connection.close()
 
 
-if __name__ == "__main__":
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Load completed OLTP orders into the fact_sales warehouse table."
+    )
+    parser.add_argument(
+        "--batch-id",
+        required=True,
+        help="Unique batch identifier recorded in pipeline_batches.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
     configure_logging()
-    load_fact_sales("FACT-BATCH-001")
+    args = build_parser().parse_args(argv)
+    batch_id = args.batch_id.strip()
+    if not batch_id:
+        logger.error("invalid_argument name=batch_id reason=empty")
+        return 2
+    load_fact_sales(batch_id)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

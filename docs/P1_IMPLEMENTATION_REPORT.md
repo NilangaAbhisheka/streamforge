@@ -13,8 +13,19 @@
 | P0-1 through P0-4 | Published (`origin/main`) | `4334b06` .. `5db2b0a` |
 | P1-1 — Shared DB helper, timeouts, retry, logging | Published (`origin/main`, fast-forward; `gh` CLI unavailable to inspect remote CI) | `92aaa71` |
 | P1-2 — Shared batch & quarantine repository | Published (`origin/main`, CI run `52466415049` passed) | `40b8eeb` |
-| P1-3 — Validation gaps & static `SAVEPOINT` | Implemented locally (pending commit) | — |
-| P1-4 through P1-5 | Not started | — |
+| P1-3 — Validation gaps & static `SAVEPOINT` | Published (`origin/main`, CI run `52523646049` passed) | `8e5a7df` |
+| P1-4 — Synthetic data generator & loader CLIs | Implemented locally (pending commit) | — |
+| P1-5 — Quarantine replay & resolution | Not started | — |
+
+### P1-4 Implementation Decisions
+
+- **Synthetic generator (`batch/generator.py`):** Deterministic `random.Random(seed)` generator producing `customers.csv` and `orders.json` matching existing reader contracts and `sql/seed.sql` reference product/store IDs (`1, 4, 5, 6` and `1, 2, 3`). Supports `--output-dir`, `--customers`, `--orders`, `--seed`, `--starting-order-id`, `--invalid-rate`, and explicit `--overwrite` (refuses to overwrite existing files by default).
+- **Parameterized loader CLIs:** Added lightweight `argparse` `build_parser()` / `main(argv=None) -> int` entry points to `batch/load_customers.py` (`--input`, `--batch-id`), `batch/load_orders.py` (`--input`, `--batch-id`), and `batch/load_fact_sales.py` (`--batch-id`), replacing hardcoded batch IDs. Invalid empty `--batch-id` or missing `--input` returns exit code `2` before opening a DB connection.
+- **Usage examples:**
+  - `python -m batch.generator --output-dir data/generated --customers 10 --orders 20 --seed 42 --invalid-rate 0.1`
+  - `python -m batch.load_customers --input data/generated/customers.csv --batch-id CUST-001`
+  - `python -m batch.load_orders --input data/generated/orders.json --batch-id ORD-001`
+  - `python -m batch.load_fact_sales --batch-id FACT-001`
 
 ### P1-3 Implementation Decisions
 

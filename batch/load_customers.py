@@ -1,3 +1,5 @@
+import argparse
+import sys
 from pathlib import Path
 
 from psycopg.errors import UniqueViolation
@@ -177,11 +179,41 @@ def load_customers(customers, batch_id):
         connection.close()
 
 
-if __name__ == "__main__":
-    configure_logging()
-    customers = read_customers_from_csv(CSV_FILE_PATH)
-
-    load_customers(
-        customers,
-        "BATCH-009",
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Load customer CSV records into PostgreSQL."
     )
+    parser.add_argument(
+        "--input",
+        dest="input_path",
+        type=Path,
+        default=CSV_FILE_PATH,
+        help=f"Path to customer CSV file (default: {CSV_FILE_PATH}).",
+    )
+    parser.add_argument(
+        "--batch-id",
+        required=True,
+        help="Unique batch identifier recorded in pipeline_batches.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    configure_logging()
+    args = build_parser().parse_args(argv)
+    batch_id = args.batch_id.strip()
+    if not batch_id:
+        logger.error("invalid_argument name=batch_id reason=empty")
+        return 2
+    if not args.input_path.is_file():
+        logger.error(
+            "invalid_argument name=input path=%s reason=not_found", args.input_path
+        )
+        return 2
+    customers = read_customers_from_csv(args.input_path)
+    load_customers(customers, batch_id)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
