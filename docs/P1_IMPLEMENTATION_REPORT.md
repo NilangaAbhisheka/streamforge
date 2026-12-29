@@ -1,6 +1,6 @@
 # StreamForge — P1 Implementation Report (P1-1 through P1-5)
 
-> **Status:** Grounded tracking document updated after P1-1 publication (`92aaa71`) and P1-2 implementation.
+> **Status:** Closed out — P0 and P1 are complete, published to `origin/main`, and verified by GitHub Actions CI (`52544255582` on `2123894`).
 >
 > **Companion Reference:** [`docs/PROJECT_HANDOVER.md`](PROJECT_HANDOVER.md) (preserved untouched).
 
@@ -8,14 +8,17 @@
 
 ## 0. Progress Summary
 
-| Milestone | Status | Commit |
-|---|---|---|
-| P0-1 through P0-4 | Published (`origin/main`) | `4334b06` .. `5db2b0a` |
-| P1-1 — Shared DB helper, timeouts, retry, logging | Published (`origin/main`, fast-forward; `gh` CLI unavailable to inspect remote CI) | `92aaa71` |
-| P1-2 — Shared batch & quarantine repository | Published (`origin/main`, CI run `52466415049` passed) | `40b8eeb` |
-| P1-3 — Validation gaps & static `SAVEPOINT` | Published (`origin/main`, CI run `52523646049` passed) | `8e5a7df` |
-| P1-4 — Synthetic data generator & loader CLIs | Published (`origin/main`, CI run `52526088138` passed) | `3d98954` |
-| P1-5 — Quarantine replay & resolution | Implemented locally (pending commit) | — |
+| Milestone | Status | Commit | CI Run |
+|---|---|---|---|
+| P0-1 — Reproducible PostgreSQL initialization | Published (`origin/main`) | `4334b06` | Covered by P0-4+ |
+| P0-2 — Python package & import cleanup | Published (`origin/main`) | `c106de7` | Covered by P0-4+ |
+| P0-3 — Versioned SQL schema migrations | Published (`origin/main`) | `ed5c264` | Covered by P0-4+ |
+| P0-4 — Automated testing, Ruff, mypy & CI | Published (`origin/main`) | `5db2b0a` | `52461860920` (`success`) |
+| P1-1 — Shared DB helper, timeouts, retry, logging | Published (`origin/main`) | `92aaa71` | `52464844407` (`success`) |
+| P1-2 — Shared batch & quarantine repository | Published (`origin/main`) | `40b8eeb` | `52466415049` (`success`) |
+| P1-3 — Validation gaps & static `SAVEPOINT` | Published (`origin/main`) | `8e5a7df` | `52523646049` (`success`) |
+| P1-4 — Synthetic data generator & loader CLIs | Published (`origin/main`) | `3d98954` | `52526088138` (`success`) |
+| P1-5 — Quarantine replay & resolution | Published (`origin/main`) | `2123894` | `52544255582` (`success`) |
 
 ### P1-5 Implementation Decisions
 
@@ -211,3 +214,38 @@ P1 is complete when:
 4. Loaders accept CLI parameters and `batch/generator.py` produces deterministic synthetic batches (`P1-4`).
 5. Quarantined records can be inspected, ignored, or replayed idempotently to `RESOLVED` (`P1-5`).
 6. Ruff, mypy, unit tests, and isolated PostgreSQL 17 integration tests all pass.
+
+---
+
+## 7. P0 / P1 Milestone Closeout
+
+### 7.1 P1-5 Publication
+
+- **Commit:** `2123894f424e151baa49f3f57993b754b2709d75` (`feat(ingestion): add quarantine replay capability`)
+- **Push:** Fast-forward `3d98954..2123894 main -> main`
+- **GitHub Actions:** Workflow `CI`, run `52544255582`, job `quality-and-tests`, conclusion **`success`** (exact SHA `2123894f424e151baa49f3f57993b754b2709d75`).
+
+### 7.2 Delivered Capabilities
+
+- Reproducible PostgreSQL 17 initialization (`sql/schema.sql`, `sql/seed.sql`, `warehouse/fact_sales.sql`), Compose host-port isolation (`5433:5432`), and versioned SQL migrations (`sql/migrations/001_initial_schema.sql`, `batch/migrate.py`).
+- Packaged `batch.*` layout (`pyproject.toml`), validated connection config with `connect_timeout` / `statement_timeout`, bounded transient-only connection retries, and idempotent stdlib structured logging (`batch/connection.py`, `batch/logging_config.py`).
+- Centralized batch tracking and quarantine persistence (`batch/ops_repo.py`), with `STARTED -> FAILED` persistence after rollback and `ON CONFLICT DO NOTHING` diagnostic preservation.
+- Hardened validation (`order_id` required, booleans rejected as ints, finite `Decimal` total checks, blank email -> SQL `NULL`) and static `SAVEPOINT` names.
+- Deterministic synthetic retail data generator (`batch/generator.py`) and parameterized `argparse` CLIs across all three loaders.
+- Quarantine inspection, ignoring, and single-record transactional replay (`batch/replay_quarantine.py`) with `SELECT ... FOR UPDATE`, static savepoint isolation, and preserved original diagnostics.
+- Automated `pytest` suite (`119` unit + `14` PostgreSQL 17 integration = `133` tests), Ruff lint/format, mypy (`38` source files), and GitHub Actions CI.
+
+### 7.3 Known Limitations
+
+- Quarantine replay processes one record per invocation (`--replay <id>`).
+- `fact_sales_batch` quarantine records are excluded from direct payload replay; fact rows must be rebuilt from authoritative OLTP orders via `batch.load_fact_sales`.
+- PostgreSQL treats `NULL` values as distinct in `UNIQUE (source, batch_id, source_record_id)`, so `customer_batch` rows with `source_record_id=None` are not deduplicated by that constraint.
+- `batch/load_fact_sales.py` uses row-by-row lookups and relies on pre-populated dimension rows (no automated `customers -> dim_customer` sync yet).
+- Local `.env` still uses `POSTGRES_PORT=5432` until updated alongside recreating `streamforge-postgres` on `5433`.
+
+### 7.4 Recommended P2 Starting Point
+
+- **Recommended next task:** **`P2-1` — Automated dimension synchronization (`customers -> dim_customer`, `products -> dim_product`, `stores -> dim_store`, and `dim_date` coverage).**
+- **Why first:** It unblocks true end-to-end `generator -> load_customers -> load_orders -> load_fact_sales` testing on a fresh database without manual SQL dimension inserts, and must precede `P2-2` (`fact_sales` transformation refactor / dbt evaluation).
+- **In scope for P2-1:** Idempotent dimension sync preserving `dim_customer` sentinel `customer_key=0`, explicit SCD decision (Type 1 vs Type 2), and integration tests.
+- **Out of scope for P2-1:** dbt migration, analytical marts (`P3`), orchestrator (`P4`), alerting (`P5`), analytics/ML consumption (`P6`), and containerizing the Python app (`P7`).
