@@ -1,5 +1,7 @@
 import csv
 
+from batch.customer_validators import normalize_email
+
 
 def read_customers_from_csv(file_path):
     customers = []
@@ -10,7 +12,7 @@ def read_customers_from_csv(file_path):
         for row in reader:
             customer = {
                 "customer_name": row.get("customer_name", "").strip(),
-                "email": row.get("email", "").strip(),
+                "email": normalize_email(row.get("email")),
             }
 
             customers.append(customer)

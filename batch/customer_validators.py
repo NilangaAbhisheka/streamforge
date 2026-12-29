@@ -1,15 +1,23 @@
 import re
 
 
+def normalize_email(email: str | None) -> str | None:
+    """Normalize blank or whitespace-only emails to ``None`` (SQL NULL)."""
+    if email is None:
+        return None
+    cleaned = email.strip()
+    return cleaned if cleaned else None
+
+
 def validate_customer(customer):
     errors = []
 
     if not customer.get("customer_name"):
         errors.append("customer_name is missing")
 
-    email = customer.get("email")
+    email = normalize_email(customer.get("email"))
 
-    if email:
+    if email is not None:
         email_pattern = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
         if not re.match(email_pattern, email):

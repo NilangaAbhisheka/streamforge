@@ -152,3 +152,47 @@ def test_load_customers_isolates_validation_and_duplicate_errors(
                 (unique_email,),
             )
         test_db_connection.commit()
+
+
+@pytest.mark.integration
+def test_load_customers_normalizes_blank_email_to_null(
+    test_db_connection: psycopg.Connection,
+) -> None:
+    _ensure_schema_and_seed(test_db_connection)
+    batch_id = f"TEST-CUST-NULL-{uuid.uuid4().hex[:8]}"
+    customer_name = f"No Email {batch_id}"
+
+    try:
+        load_customers(
+            [
+                {"customer_name": customer_name, "email": "   "},
+                {"customer_name": f"{customer_name} 2", "email": ""},
+            ],
+            batch_id,
+        )
+
+        with test_db_connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT customer_name, email FROM customers "
+                "WHERE customer_name IN (%s, %s) ORDER BY customer_name",
+                (customer_name, f"{customer_name} 2"),
+            )
+            assert cursor.fetchall() == [
+                (customer_name, None),
+                (f"{customer_name} 2", None),
+            ]
+    finally:
+        with test_db_connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM pipeline_quarantine WHERE batch_id = %s",
+                (batch_id,),
+            )
+            cursor.execute(
+                "DELETE FROM pipeline_batches WHERE batch_id = %s",
+                (batch_id,),
+            )
+            cursor.execute(
+                "DELETE FROM customers WHERE customer_name IN (%s, %s)",
+                (customer_name, f"{customer_name} 2"),
+            )
+        test_db_connection.commit()

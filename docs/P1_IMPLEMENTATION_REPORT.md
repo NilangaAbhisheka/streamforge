@@ -12,8 +12,16 @@
 |---|---|---|
 | P0-1 through P0-4 | Published (`origin/main`) | `4334b06` .. `5db2b0a` |
 | P1-1 — Shared DB helper, timeouts, retry, logging | Published (`origin/main`, fast-forward; `gh` CLI unavailable to inspect remote CI) | `92aaa71` |
-| P1-2 — Shared batch & quarantine repository | Implemented locally (pending commit) | — |
-| P1-3 through P1-5 | Not started | — |
+| P1-2 — Shared batch & quarantine repository | Published (`origin/main`, CI run `52466415049` passed) | `40b8eeb` |
+| P1-3 — Validation gaps & static `SAVEPOINT` | Implemented locally (pending commit) | — |
+| P1-4 through P1-5 | Not started | — |
+
+### P1-3 Implementation Decisions
+
+- **`batch/order_validators.py`:** Added `_is_positive_int()` (explicitly rejecting `bool`), required positive integer `order_id`, and added `_parse_decimal()` using `Decimal` with `is_finite()` and boolean rejection so invalid `order_total` values emit only `"order_total is invalid"` without a spurious mismatch error.
+- **Email normalization:** Added `normalize_email()` in `batch/customer_validators.py` and applied it in `customer_readers.py`, `customer_validators.py`, and `load_customers.py:load_valid_customer()` so `None`, `""`, and whitespace-only emails persist as SQL `NULL`.
+- **Static `SAVEPOINT`:** Replaced `f"order_{order['order_id']}_savepoint"` in `batch/load_orders.py` with the constant `SAVEPOINT_NAME = "order_record"`.
+- **CI note:** Remote GitHub Actions CI passed for `5db2b0a` (`52461860920`), `92aaa71` (`52464844407`), and `40b8eeb` (`52466415049`).
 
 ### P1-2 Implementation Decisions
 

@@ -17,6 +17,7 @@ from batch.order_validators import validate_order
 logger = get_logger(__name__)
 
 PIPELINE_NAME = "order_batch"
+SAVEPOINT_NAME = "order_record"
 JSON_FILE_PATH = Path(__file__).resolve().parent.parent / "data" / "raw" / "orders.json"
 
 
@@ -108,11 +109,9 @@ def process_order(
     ):
         return "SKIPPED"
 
-    savepoint_name = f"order_{order['order_id']}_savepoint"
-
     try:
         with connection.cursor() as cursor:
-            cursor.execute(f"SAVEPOINT {savepoint_name}")
+            cursor.execute(f"SAVEPOINT {SAVEPOINT_NAME}")
 
         insert_order(
             connection,
@@ -125,13 +124,13 @@ def process_order(
         )
 
         with connection.cursor() as cursor:
-            cursor.execute(f"RELEASE SAVEPOINT {savepoint_name}")
+            cursor.execute(f"RELEASE SAVEPOINT {SAVEPOINT_NAME}")
 
         return "PROCESSED"
 
     except ForeignKeyViolation as error:
         with connection.cursor() as cursor:
-            cursor.execute(f"ROLLBACK TO SAVEPOINT {savepoint_name}")
+            cursor.execute(f"ROLLBACK TO SAVEPOINT {SAVEPOINT_NAME}")
 
         quarantine_record(
             connection,
@@ -144,7 +143,7 @@ def process_order(
         )
 
         with connection.cursor() as cursor:
-            cursor.execute(f"RELEASE SAVEPOINT {savepoint_name}")
+            cursor.execute(f"RELEASE SAVEPOINT {SAVEPOINT_NAME}")
 
         return "QUARANTINED"
 

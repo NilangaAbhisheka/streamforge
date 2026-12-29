@@ -4,7 +4,7 @@ from psycopg.errors import UniqueViolation
 
 from batch.connection import get_connection
 from batch.customer_readers import read_customers_from_csv
-from batch.customer_validators import validate_customer
+from batch.customer_validators import normalize_email, validate_customer
 from batch.logging_config import configure_logging, get_logger
 from batch.ops_repo import (
     batch_already_completed,
@@ -34,7 +34,7 @@ def load_valid_customer(connection, customer):
             """,
             (
                 customer["customer_name"],
-                customer["email"],
+                normalize_email(customer.get("email")),
             ),
         )
 
