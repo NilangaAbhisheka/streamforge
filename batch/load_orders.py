@@ -1,98 +1,23 @@
 from pathlib import Path
 
 from psycopg.errors import ForeignKeyViolation
-from psycopg.types.json import Jsonb
 
 from batch.connection import get_connection
 from batch.logging_config import configure_logging, get_logger
+from batch.ops_repo import (
+    batch_already_completed,
+    complete_batch,
+    quarantine_record,
+    record_batch_failure,
+    start_batch,
+)
 from batch.order_readers import read_orders_from_json
 from batch.order_validators import validate_order
 
 logger = get_logger(__name__)
 
+PIPELINE_NAME = "order_batch"
 JSON_FILE_PATH = Path(__file__).resolve().parent.parent / "data" / "raw" / "orders.json"
-
-
-def batch_already_completed(connection, batch_id):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT 1
-            FROM pipeline_batches
-            WHERE batch_id = %s
-              AND status = 'COMPLETED'
-            """,
-            (batch_id,),
-        )
-
-        return cursor.fetchone() is not None
-
-
-def start_batch(
-    connection,
-    batch_id,
-    records_received,
-):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO pipeline_batches (
-                batch_id,
-                pipeline_name,
-                records_received,
-                status
-            )
-            VALUES (%s, %s, %s, %s)
-            """,
-            (
-                batch_id,
-                "order_batch",
-                records_received,
-                "STARTED",
-            ),
-        )
-
-
-def complete_batch(
-    connection,
-    batch_id,
-    records_processed,
-    records_quarantined,
-    records_skipped,
-):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            UPDATE pipeline_batches
-            SET
-                completed_at = CURRENT_TIMESTAMP,
-                status = 'COMPLETED',
-                records_processed = %s,
-                records_quarantined = %s,
-                records_skipped = %s
-            WHERE batch_id = %s
-            """,
-            (
-                records_processed,
-                records_quarantined,
-                records_skipped,
-                batch_id,
-            ),
-        )
-
-
-def fail_batch(connection, batch_id):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            UPDATE pipeline_batches
-            SET
-                completed_at = CURRENT_TIMESTAMP,
-                status = 'FAILED'
-            WHERE batch_id = %s
-            """,
-            (batch_id,),
-        )
 
 
 def order_already_loaded(connection, order_id):
@@ -155,43 +80,6 @@ def insert_order_items(connection, order):
             )
 
 
-def quarantine_order(
-    connection,
-    order,
-    batch_id,
-    failure_reason,
-    failure_type,
-):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO pipeline_quarantine (
-                source,
-                source_record_id,
-                raw_record,
-                failure_reason,
-                failure_type,
-                batch_id
-            )
-            VALUES (%s, %s, %s, %s, %s, %s)
-            ON CONFLICT (
-                source,
-                batch_id,
-                source_record_id
-            )
-            DO NOTHING
-            """,
-            (
-                "order_batch",
-                str(order.get("order_id")),
-                Jsonb(order),
-                failure_reason,
-                failure_type,
-                batch_id,
-            ),
-        )
-
-
 def process_order(
     connection,
     order,
@@ -202,12 +90,14 @@ def process_order(
     if not validation_result["valid"]:
         failure_reason = "; ".join(validation_result["errors"])
 
-        quarantine_order(
+        quarantine_record(
             connection,
+            PIPELINE_NAME,
             order,
-            batch_id,
             failure_reason,
             "VALIDATION_ERROR",
+            batch_id,
+            source_record_id=str(order.get("order_id")),
         )
 
         return "QUARANTINED"
@@ -243,12 +133,14 @@ def process_order(
         with connection.cursor() as cursor:
             cursor.execute(f"ROLLBACK TO SAVEPOINT {savepoint_name}")
 
-        quarantine_order(
+        quarantine_record(
             connection,
+            PIPELINE_NAME,
             order,
-            batch_id,
             str(error),
             "REFERENCE_ERROR",
+            batch_id,
+            source_record_id=str(order.get("order_id")),
         )
 
         with connection.cursor() as cursor:
@@ -267,11 +159,13 @@ def load_orders(
     records_processed = 0
     records_quarantined = 0
     records_skipped = 0
+    batch_started = False
 
     try:
         if batch_already_completed(
             connection,
             batch_id,
+            PIPELINE_NAME,
         ):
             logger.info("batch_skipped batch_id=%s reason=already_completed", batch_id)
             return
@@ -279,8 +173,10 @@ def load_orders(
         start_batch(
             connection,
             batch_id,
+            PIPELINE_NAME,
             records_received,
         )
+        batch_started = True
 
         for order in orders:
             result = process_order(
@@ -330,6 +226,8 @@ def load_orders(
 
     except Exception:
         connection.rollback()
+        if batch_started:
+            record_batch_failure(connection, batch_id, PIPELINE_NAME, records_received)
         logger.exception("batch_failed batch_id=%s", batch_id)
         raise
 

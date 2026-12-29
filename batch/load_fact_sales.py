@@ -1,84 +1,21 @@
-import json
 from decimal import Decimal
 
 from psycopg.errors import ForeignKeyViolation
-from psycopg.types.json import Jsonb
 
 from batch.connection import get_connection
 from batch.logging_config import configure_logging, get_logger
+from batch.ops_repo import (
+    batch_already_completed,
+    complete_batch,
+    quarantine_record,
+    record_batch_failure,
+    start_batch,
+)
 
 logger = get_logger(__name__)
 
 PIPELINE_NAME = "fact_sales_batch"
 SAVEPOINT_NAME = "fact_order_savepoint"
-
-
-def batch_already_completed(connection, batch_id):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT 1
-            FROM pipeline_batches
-            WHERE batch_id = %s
-              AND status = 'COMPLETED'
-            """,
-            (batch_id,),
-        )
-
-        return cursor.fetchone() is not None
-
-
-def start_batch(
-    connection,
-    batch_id,
-    records_received,
-):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO pipeline_batches (
-                batch_id,
-                pipeline_name,
-                records_received,
-                status
-            )
-            VALUES (%s, %s, %s, %s)
-            """,
-            (
-                batch_id,
-                PIPELINE_NAME,
-                records_received,
-                "STARTED",
-            ),
-        )
-
-
-def complete_batch(
-    connection,
-    batch_id,
-    records_processed,
-    records_quarantined,
-    records_skipped,
-):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            UPDATE pipeline_batches
-            SET
-                completed_at = CURRENT_TIMESTAMP,
-                status = 'COMPLETED',
-                records_processed = %s,
-                records_quarantined = %s,
-                records_skipped = %s
-            WHERE batch_id = %s
-            """,
-            (
-                records_processed,
-                records_quarantined,
-                records_skipped,
-                batch_id,
-            ),
-        )
 
 
 def build_raw_order(
@@ -103,50 +40,6 @@ def build_raw_order(
         "order_total": str(order_total),
         "items": formatted_items,
     }
-
-
-def quarantine_order(
-    connection,
-    order_id,
-    batch_id,
-    raw_record,
-    failure_reason,
-    failure_type,
-):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO pipeline_quarantine (
-                source,
-                source_record_id,
-                raw_record,
-                failure_reason,
-                failure_type,
-                batch_id
-            )
-            VALUES (%s, %s, %s, %s, %s, %s)
-            ON CONFLICT (
-                source,
-                batch_id,
-                source_record_id
-            )
-            DO NOTHING
-            """,
-            (
-                PIPELINE_NAME,
-                str(order_id),
-                Jsonb(
-                    raw_record,
-                    dumps=lambda value: json.dumps(
-                        value,
-                        default=str,
-                    ),
-                ),
-                failure_reason,
-                failure_type,
-                batch_id,
-            ),
-        )
 
 
 def get_completed_orders(connection):
@@ -374,10 +267,9 @@ def process_order(
     calculated_total = calculate_order_total(formatted_items)
 
     if Decimal(str(order_total)) != calculated_total:
-        quarantine_order(
+        quarantine_record(
             connection,
-            order_id,
-            batch_id,
+            PIPELINE_NAME,
             raw_order,
             (
                 f"Order total mismatch: "
@@ -385,6 +277,8 @@ def process_order(
                 f"calculated={calculated_total}"
             ),
             "FACT_VALIDATION_ERROR",
+            batch_id,
+            source_record_id=str(order_id),
         )
 
         return "QUARANTINED"
@@ -438,6 +332,8 @@ def process_order(
 
 def load_fact_sales(batch_id):
     connection = get_connection()
+    records_received = 0
+    batch_started = False
 
     try:
         completed_orders = get_completed_orders(connection)
@@ -451,6 +347,7 @@ def load_fact_sales(batch_id):
         if batch_already_completed(
             connection,
             batch_id,
+            PIPELINE_NAME,
         ):
             logger.info("batch_skipped batch_id=%s reason=already_completed", batch_id)
             return
@@ -458,8 +355,10 @@ def load_fact_sales(batch_id):
         start_batch(
             connection,
             batch_id,
+            PIPELINE_NAME,
             records_received,
         )
+        batch_started = True
 
         for order in completed_orders:
             try:
@@ -509,16 +408,17 @@ def load_fact_sales(batch_id):
                         }
                     )
 
-                quarantine_order(
+                quarantine_record(
                     connection,
-                    order_id,
-                    batch_id,
+                    PIPELINE_NAME,
                     build_raw_order(
                         order,
                         formatted_items,
                     ),
                     str(error),
                     "REFERENCE_ERROR",
+                    batch_id,
+                    source_record_id=str(order_id),
                 )
 
                 with connection.cursor() as cursor:
@@ -558,6 +458,8 @@ def load_fact_sales(batch_id):
 
     except Exception:
         connection.rollback()
+        if batch_started:
+            record_batch_failure(connection, batch_id, PIPELINE_NAME, records_received)
         logger.exception("batch_failed batch_id=%s", batch_id)
         raise
 

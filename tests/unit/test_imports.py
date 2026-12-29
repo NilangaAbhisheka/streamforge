@@ -9,6 +9,7 @@ import pytest
     [
         "batch.connection",
         "batch.logging_config",
+        "batch.ops_repo",
         "batch.customer_readers",
         "batch.customer_validators",
         "batch.order_readers",

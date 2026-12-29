@@ -1,8 +1,28 @@
 # StreamForge — P1 Implementation Report (P1-1 through P1-5)
 
-> **Status:** Grounded planning document based on repository state at commit `5db2b0af57c46012b168ebdbe751e33868cee666` (P0 complete and published to `origin/main`).
+> **Status:** Grounded tracking document updated after P1-1 publication (`92aaa71`) and P1-2 implementation.
 >
 > **Companion Reference:** [`docs/PROJECT_HANDOVER.md`](PROJECT_HANDOVER.md) (preserved untouched).
+
+---
+
+## 0. Progress Summary
+
+| Milestone | Status | Commit |
+|---|---|---|
+| P0-1 through P0-4 | Published (`origin/main`) | `4334b06` .. `5db2b0a` |
+| P1-1 — Shared DB helper, timeouts, retry, logging | Published (`origin/main`, fast-forward; `gh` CLI unavailable to inspect remote CI) | `92aaa71` |
+| P1-2 — Shared batch & quarantine repository | Implemented locally (pending commit) | — |
+| P1-3 through P1-5 | Not started | — |
+
+### P1-2 Implementation Decisions
+
+- **Centralized module:** `batch/ops_repo.py` exposes `batch_already_completed`, `start_batch`, `complete_batch`, `fail_batch`, `record_batch_failure`, and `quarantine_record`.
+- **Pipeline scoping:** `batch_already_completed` accepts optional `pipeline_name` so completed batches from one pipeline cannot collide conceptually with another.
+- **State protection:** `complete_batch` and `fail_batch` update only `WHERE status = 'STARTED'`, so `COMPLETED` rows are never overwritten.
+- **Failure persistence:** After rolling back an aborted batch transaction, loaders invoke `record_batch_failure()` which commits a `FAILED` row (upsert guarding `status = 'STARTED'`) in a short separate transaction on the same connection. Errors during failure recording are logged and swallowed so the original exception is preserved.
+- **Quarantine conflict policy:** `quarantine_record` uses `ON CONFLICT (source, batch_id, source_record_id) DO NOTHING` and returns `bool` (`cursor.rowcount == 1`), preserving existing diagnostic reasons. Note: PostgreSQL treats `NULL` `source_record_id` values as distinct, so `customer_batch` duplicate quarantine rows with `source_record_id=None` remain unaffected until a deterministic record identifier is added in a later task.
+- **Loader integration:** `load_customers.py`, `load_orders.py`, and `load_fact_sales.py` all delegate batch/quarantine SQL to `batch/ops_repo.py` while keeping business logic, validation, and transaction boundaries intact. `load_customers.py` now passes `records_skipped=0` consistently.
 
 ---
 

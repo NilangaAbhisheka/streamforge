@@ -1,79 +1,25 @@
 from pathlib import Path
 
 from psycopg.errors import UniqueViolation
-from psycopg.types.json import Jsonb
 
 from batch.connection import get_connection
 from batch.customer_readers import read_customers_from_csv
 from batch.customer_validators import validate_customer
 from batch.logging_config import configure_logging, get_logger
+from batch.ops_repo import (
+    batch_already_completed,
+    complete_batch,
+    quarantine_record,
+    record_batch_failure,
+    start_batch,
+)
 
 logger = get_logger(__name__)
 
+PIPELINE_NAME = "customer_batch"
 CSV_FILE_PATH = (
     Path(__file__).resolve().parent.parent / "data" / "raw" / "customers.csv"
 )
-
-
-def batch_already_completed(connection, batch_id):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT 1
-            FROM pipeline_batches
-            WHERE batch_id = %s
-              AND status = 'COMPLETED'
-            """,
-            (batch_id,),
-        )
-
-        return cursor.fetchone() is not None
-
-
-def start_batch(connection, batch_id, records_received):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO pipeline_batches (
-                batch_id,
-                pipeline_name,
-                status,
-                records_received
-            )
-            VALUES (%s, %s, %s, %s)
-            """,
-            (
-                batch_id,
-                "customer_batch",
-                "STARTED",
-                records_received,
-            ),
-        )
-
-
-def complete_batch(
-    connection,
-    batch_id,
-    records_processed,
-    records_quarantined,
-):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            UPDATE pipeline_batches
-            SET
-                completed_at = CURRENT_TIMESTAMP,
-                status = 'COMPLETED',
-                records_processed = %s,
-                records_quarantined = %s
-            WHERE batch_id = %s
-            """,
-            (
-                records_processed,
-                records_quarantined,
-                batch_id,
-            ),
-        )
 
 
 def load_valid_customer(connection, customer):
@@ -89,37 +35,6 @@ def load_valid_customer(connection, customer):
             (
                 customer["customer_name"],
                 customer["email"],
-            ),
-        )
-
-
-def quarantine_record(
-    connection,
-    record,
-    failure_reason,
-    failure_type,
-    batch_id,
-):
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO pipeline_quarantine (
-                source,
-                source_record_id,
-                raw_record,
-                failure_reason,
-                failure_type,
-                batch_id
-            )
-            VALUES (%s, %s, %s, %s, %s, %s)
-            """,
-            (
-                "customer_batch",
-                None,
-                Jsonb(record),
-                failure_reason,
-                failure_type,
-                batch_id,
             ),
         )
 
@@ -153,6 +68,7 @@ def process_customer_with_isolation(
 
         quarantine_record(
             connection,
+            PIPELINE_NAME,
             customer,
             failure_reason,
             "DUPLICATE_RECORD",
@@ -167,13 +83,13 @@ def process_customer_with_isolation(
 
 def load_customers(customers, batch_id):
     connection = get_connection()
+    records_received = len(customers)
+    batch_started = False
 
     try:
-        if batch_already_completed(connection, batch_id):
+        if batch_already_completed(connection, batch_id, PIPELINE_NAME):
             logger.info("batch_skipped batch_id=%s reason=already_completed", batch_id)
             return
-
-        records_received = len(customers)
 
         valid_customers = []
         invalid_customers = []
@@ -203,12 +119,15 @@ def load_customers(customers, batch_id):
             start_batch(
                 connection,
                 batch_id,
+                PIPELINE_NAME,
                 records_received,
             )
+            batch_started = True
 
             for item in invalid_customers:
                 quarantine_record(
                     connection,
+                    PIPELINE_NAME,
                     item["record"],
                     "; ".join(item["errors"]),
                     "VALIDATION_ERROR",
@@ -237,6 +156,7 @@ def load_customers(customers, batch_id):
                 batch_id,
                 records_processed,
                 records_quarantined,
+                records_skipped=0,
             )
 
         logger.info(
@@ -248,6 +168,8 @@ def load_customers(customers, batch_id):
         )
 
     except Exception:
+        if batch_started:
+            record_batch_failure(connection, batch_id, PIPELINE_NAME, records_received)
         logger.exception("batch_failed batch_id=%s", batch_id)
         raise
 
