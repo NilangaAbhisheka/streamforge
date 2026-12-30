@@ -323,4 +323,27 @@ P1 is complete when:
 - **Known limitations:**
   - `002_analytics_indexes_and_marts.sql` has not been applied to the persistent StreamForge database (all verification used disposable PostgreSQL 17).
   - P3-1 is local-only until pushed and CI-verified.
-- **Recommended next roadmap task:** `P4-1` (pipeline orchestration / unified CLI runner) — **not started**.
+- **Recommended next roadmap task:** `P4-1` (pipeline orchestration / unified CLI runner) — implemented locally below.
+
+---
+
+## 12. P4-1 Implementation Summary
+
+- **Module:** `batch/pipeline.py` (`run_pipeline`, `PipelineStageError`, `main`, invoked via `python -m batch.pipeline`).
+- **Design:** Lightweight Python orchestrator calling existing module functions directly (no subprocess shelling out, no Airflow/Dagster/Prefect/dbt, no new dependencies).
+- **Execution order:**
+  1. `generate` — `batch.generator.write_synthetic_dataset`
+  2. `load_customers` — `read_customers_from_csv` + `load_customers` (`<prefix>-customers`)
+  3. `sync_dimensions` — `load_dimensions(conn, dimension="all")`
+  4. `load_orders` — `read_orders_from_json` + `load_orders` (`<prefix>-orders`, includes P2-3 sequence sync)
+  5. `load_fact_sales` — `load_fact_sales` (`<prefix>-fact-sales`, set-based SQL transform)
+  6. `quality_checks` — `run_fact_sales_quality_checks(conn)` (reconciled, `null_violations`, `duplicate_order_items`, `orphan_fk_rows`, `ineligible_status_rows`)
+- **Failure & rerun semantics:**
+  - Each loader keeps its existing transaction boundaries, batch lifecycle, and quarantine behavior.
+  - Any stage or final DQ failure raises `PipelineStageError`, stops subsequent stages immediately, prints the failing stage to `stderr`, and exits `1` (empty `--batch-prefix` exits `2`).
+  - Reusing a completed `--batch-prefix` skips already-completed batches cleanly via existing loader idempotency and still runs final DQ checks.
+- **Known limitations:**
+  - All integration testing ran against disposable PostgreSQL 17 containers, not the persistent StreamForge database.
+  - If a failure occurs mid-pipeline, earlier completed stages remain committed (by design — no giant single transaction or destructive rollback); re-running with the same prefix skips completed batches and resumes.
+  - P4-1 is local-only until pushed and CI-verified.
+- **Recommended next roadmap task:** Optional `P4-2` (operational runbook / Makefile or Docker Compose app profile) or `P5-1` (alerting/DQ summary export) — **not started**.
