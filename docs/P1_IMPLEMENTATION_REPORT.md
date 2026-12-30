@@ -280,4 +280,28 @@ P1 is complete when:
   - `COMPLETED` orders with mismatched `order_total` or missing dimension keys: quarantined via `ops_repo.quarantine_record` (`FACT_VALIDATION_ERROR` / `REFERENCE_ERROR`).
   - `REFUNDED`, `CANCELLED`, and other statuses: excluded from `fact_sales` and counted in `status_summary` (no fabricated negative sales).
   - Walk-in orders (`customer_id IS NULL`): map to `dim_customer` sentinel `0`; non-null missing customers fail lookup and quarantine instead of silently mapping to `0`.
-- **Next roadmap task:** `P2-3` (resolve existing dirty data / sequence drift) — **not started**.
+- **Next roadmap task:** `P2-3` (resolve existing dirty data / sequence drift) — implemented locally below.
+
+---
+
+## 10. P2-3 Implementation Summary
+
+- **Root cause of sequence drift:** `batch/load_orders.py` inserted explicit `order_id` values using `OVERRIDING SYSTEM VALUE` without advancing the identity sequence (`public.orders_order_id_seq`). Read-only inspection of the persistent StreamForge database confirmed `max_order_id = 1003` (`order_count = 8`) while `orders_order_id_seq` remained at `last_value = 7, is_called = true`.
+- **Chosen approach:** Preserve deterministic explicit `order_id` insertion (required by the existing ingestion contract, synthetic dataset, `replay_quarantine.py`, and idempotent `order_already_loaded()` checks) and add `sync_order_id_sequence(connection)` in `batch/load_orders.py`.
+- **Sequence synchronization semantics:**
+  - Resolves the actual sequence dynamically via `pg_get_serial_sequence('orders', 'order_id')` and `pg_class`/`pg_namespace` (no hardcoded sequence name).
+  - Acquires a lightweight transaction-scoped advisory lock (`pg_advisory_xact_lock(hashtext(seq_regclass))`) to serialize concurrent sequence checks without blocking readers.
+  - Compares `COALESCE(MAX(order_id), 0)` with the sequence's effective issued value (`last_value` if `is_called` else `last_value - 1`).
+  - Calls `setval(seq_regclass::regclass, max_order_id, true)` only when `max_order_id > 0` and the sequence lags behind `max_order_id`. Never moves the sequence backwards and leaves an empty table's unused sequence untouched.
+  - Invoked only when `records_processed > 0`, right before `complete_batch()` and `connection.commit()`. Because `setval` is non-transactional in PostgreSQL, a post-sync rollback may leave a harmless ID gap without risking PK collisions.
+- **Invalid and zero-item order handling:**
+  - Preserved `batch/order_validators.py` contract requiring at least one line item (`items` cannot be empty/`None`).
+  - Hardened `validate_order()` to reject non-dict entries inside `items` (e.g., `["not-an-object"]`, `[123]`, `[None]`) with `item N: item must be an object` instead of raising `AttributeError`.
+  - Invalid/zero-item orders are quarantined as `VALIDATION_ERROR` with no order header or partial items inserted, while valid orders in the same batch continue to load and batch counts reconcile.
+- **Historical anomalies deliberately preserved (unmodified in persistent DB):**
+  - `order_id = 1`: `COMPLETED`, stored `order_total = 3200.00`, 3 items totaling `4100.00` (flagged/quarantined by P2-2 `fact_sales` reconciliation).
+  - `order_id = 2, 3, 4`: `COMPLETED` with 0 line items (surfaced by P2-2 DQ `zero_item_order_ids`).
+- **Known limitations:**
+  - The persistent StreamForge database's sequence (`last_value = 7`) was **not** mutated during this task; the next explicit-ID load will automatically synchronize it, or a one-time operator sync can be run when authorized.
+  - P2-3 is local-only until pushed and CI-verified.
+- **Recommended next roadmap task:** `P3-1` (analytical marts / views on top of the star schema) — **not started**.

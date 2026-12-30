@@ -74,6 +74,9 @@ def validate_order(order):
         errors.append("items must be a list")
     else:
         for index, item in enumerate(items, start=1):
+            if not isinstance(item, dict):
+                errors.append(f"item {index}: item must be an object")
+                continue
             item_errors = validate_order_item(item)
 
             for error in item_errors:
