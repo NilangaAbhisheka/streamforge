@@ -304,4 +304,23 @@ P1 is complete when:
 - **Known limitations:**
   - The persistent StreamForge database's sequence (`last_value = 7`) was **not** mutated during this task; the next explicit-ID load will automatically synchronize it, or a one-time operator sync can be run when authorized.
   - P2-3 is local-only until pushed and CI-verified.
-- **Recommended next roadmap task:** `P3-1` (analytical marts / views on top of the star schema) — **not started**.
+- **Recommended next roadmap task:** `P3-1` (analytical marts / views on top of the star schema) — implemented locally below.
+
+---
+
+## 11. P3-1 Implementation Summary
+
+- **Migration:** `sql/migrations/002_analytics_indexes_and_marts.sql` (applied transactionally and checksum-tracked via `batch/migrate.py`).
+- **Ordinary views vs materialized views:** Implemented all three marts as **ordinary PostgreSQL SQL views** (no dbt Core, no duplicated storage, no refresh scheduling or stale-data risk). Materialized views remain unnecessary at current local-first scale.
+- **Targeted secondary indexes (verified absent in `001_initial_schema.sql` and live DB):**
+  - `idx_orders_status_order_timestamp` on `orders (status, order_timestamp)` — supports status filtering (`COMPLETED`) and timestamp/date joins in `fact_sales` loading and reconciliation.
+  - `idx_order_items_order_id` on `order_items (order_id)` — supports fast joins and line-item aggregations per order.
+  - `idx_fact_sales_date_store_product` on `fact_sales (date_key, store_key, product_key)` — supports date-range, store-level, and product-level analytical scans.
+- **Analytical marts:**
+  - `mart_daily_store_sales` (grain: one row per `(date_key, store_key)` with sales): `completed_revenue`, `completed_orders` (`COUNT(DISTINCT fs.order_id)`), `items_sold`, `fact_rows`, `avg_order_value` (divided by distinct orders, exact numeric), `registered_revenue`, `walk_in_revenue`, `registered_orders`, `walk_in_orders`.
+  - `mart_product_performance` (grain: one row per `product_key` in `dim_product` via `LEFT JOIN`): `units_sold`, `revenue`, `distinct_orders`, `avg_selling_price`, `registered_revenue`, `walk_in_revenue`, `revenue_share_pct`. No fabricated cost/margin columns.
+  - `mart_customer_rfm` (grain: one row per registered customer `customer_key <> 0` with sales): `reporting_date` (deterministic `MAX(dd.full_date)` from `fact_sales`, not `CURRENT_DATE`), `first_purchase_date`, `last_purchase_date`, `recency_days`, `frequency` (distinct completed orders), `monetary_value`, `items_purchased`, `is_repeat_customer` (`frequency > 1`), `avg_order_value`. Walk-in sentinel `0` is excluded.
+- **Known limitations:**
+  - `002_analytics_indexes_and_marts.sql` has not been applied to the persistent StreamForge database (all verification used disposable PostgreSQL 17).
+  - P3-1 is local-only until pushed and CI-verified.
+- **Recommended next roadmap task:** `P4-1` (pipeline orchestration / unified CLI runner) — **not started**.
