@@ -16,6 +16,9 @@ dist/
 # Environment variables
 .env
 
+# Unattended pipeline run logs
+logs/
+
 # IDE
 .vscode/
 .idea/

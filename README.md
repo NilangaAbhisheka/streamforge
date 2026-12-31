@@ -86,3 +86,8 @@ pytest -m integration
 ```
 
 > **Note:** End-to-end tests execute against disposable PostgreSQL 17 containers, not against a persistent database.
+
+## Further Documentation
+
+- [Operations Runbook](docs/OPERATIONS_RUNBOOK.md) — fresh-clone setup, PowerShell/bash commands, connectivity checks, SQL inspection queries, troubleshooting table, isolated integration-test instructions, and Windows Task Scheduler setup (`scripts/run_pipeline.ps1`).
+- [Implementation Report](docs/P1_IMPLEMENTATION_REPORT.md) — milestone history and design decisions across P0–P4.
