@@ -334,3 +334,40 @@ Inspect the created log under `logs\pipeline-MANUAL-TEST-001.log` and confirm ex
 ### Verification Distinction
 
 - **Manual pipeline execution** (`python -m batch.pipeline ...`) ≠ **wrapper execution** (`scripts/run_pipeline.ps1`) ≠ **Task Scheduler execution** (task registered and triggered by Task Scheduler). Only mark Task Scheduler verified after you register and run the task yourself.
+
+---
+
+## 8. Pipeline Observability & Execution History (P5-1)
+
+Migration `sql/migrations/003_pipeline_observability.sql` adds two additive tables:
+
+- `pipeline_runs` — one row per `batch.pipeline` execution (`run_id`, `batch_prefix`, `status`, UTC `started_at`/`completed_at`, monotonic `duration_ms`, `exit_code`, `failure_stage`, `error_message`).
+- `pipeline_stage_runs` — one row per stage (`generate`, `load_customers`, `sync_dimensions`, `load_orders`, `load_fact_sales`, `quality_checks`) with `status` (`STARTED`, `SUCCEEDED`, `FAILED`, `SKIPPED`), `duration_ms`, optional `batch_id`, and stage-level counts.
+
+> **Note:** Observability writes are best-effort in short independent transactions so existing loader transaction boundaries remain unchanged and an observability error never masks a pipeline failure.
+
+### Historical Inspection Queries (Read-Only)
+
+```sql
+-- Recent pipeline runs
+SELECT run_id, batch_prefix, status, duration_ms, exit_code,
+       failure_stage, started_at, completed_at
+FROM pipeline_runs
+ORDER BY started_at DESC
+LIMIT 20;
+
+-- Stage-level breakdown for a specific run
+SELECT stage_name, status, duration_ms, batch_id,
+       records_received, records_processed, records_inserted,
+       records_skipped, records_quarantined, error_message
+FROM pipeline_stage_runs
+WHERE run_id = '<run-uuid>'
+ORDER BY stage_run_id;
+
+-- Failed runs and error context
+SELECT run_id, batch_prefix, failure_stage, error_message, started_at
+FROM pipeline_runs
+WHERE status = 'FAILED'
+ORDER BY started_at DESC
+LIMIT 20;
+```

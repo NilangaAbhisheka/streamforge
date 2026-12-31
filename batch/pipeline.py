@@ -11,6 +11,10 @@ transaction boundaries or batch/quarantine semantics:
 5. Load ``fact_sales`` via set-based SQL (``{batch_prefix}-fact-sales``)
 6. Run final ``fact_sales`` data-quality and reconciliation checks
 
+Records pipeline-level and stage-level execution history in ``pipeline_runs``
+and ``pipeline_stage_runs`` via ``batch.observability_repo`` on a best-effort
+basis (observability failures are logged and never mask pipeline failures).
+
 Usage (from repository root):
     python -m batch.pipeline --batch-prefix RUN-001
     python -m batch.pipeline --batch-prefix RUN-001 --seed 7 --customers 10 \
@@ -19,6 +23,10 @@ Usage (from repository root):
 
 import argparse
 import sys
+import time
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +38,14 @@ from batch.load_dimensions import load_dimensions
 from batch.load_fact_sales import load_fact_sales, run_fact_sales_quality_checks
 from batch.load_orders import load_orders
 from batch.logging_config import configure_logging, get_logger
+from batch.observability_repo import (
+    complete_pipeline_run,
+    fail_pipeline_run,
+    finish_stage_run,
+    mark_pipeline_run_running,
+    start_pipeline_run,
+    start_stage_run,
+)
 from batch.order_readers import read_orders_from_json
 
 logger = get_logger(__name__)
@@ -44,6 +60,14 @@ class PipelineStageError(RuntimeError):
         super().__init__(f"Pipeline stage '{stage}' failed: {message}")
         self.stage = stage
         self.message = message
+
+
+def _default_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _elapsed_ms(start_monotonic: float, monotonic_fn: Callable[[], float]) -> int:
+    return max(int(round((monotonic_fn() - start_monotonic) * 1000)), 0)
 
 
 def _validate_quality_checks(dq: dict[str, Any]) -> list[str]:
@@ -82,6 +106,32 @@ def _run_quality_checks_stage() -> dict[str, Any]:
         connection.close()
 
 
+def _obs_exec(enabled: bool, action: str, fn: Callable[[Any], Any]) -> Any:
+    """Execute a short best-effort observability write in its own transaction."""
+    if not enabled:
+        return None
+    connection: Any = None
+    try:
+        connection = get_connection()
+        result = fn(connection)
+        connection.commit()
+        return result
+    except Exception:
+        if connection is not None:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+        logger.exception("observability_write_failed action=%s", action)
+        return None
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+
 def run_pipeline(
     *,
     batch_prefix: str,
@@ -92,17 +142,25 @@ def run_pipeline(
     starting_order_id: int = 1001,
     invalid_rate: float = 0.0,
     overwrite: bool = False,
+    record_observability: bool = True,
+    monotonic_fn: Callable[[], float] = time.monotonic,
+    now_fn: Callable[[], datetime] = _default_now,
 ) -> dict[str, Any]:
     """Execute the end-to-end StreamForge batch pipeline in dependency order."""
     prefix = batch_prefix.strip()
     if not prefix:
         raise ValueError("batch_prefix must not be empty.")
 
+    run_id = str(uuid.uuid4())
+    run_start_mono = monotonic_fn()
+    run_started_at = now_fn()
+
     customer_batch_id = f"{prefix}-customers"
     order_batch_id = f"{prefix}-orders"
     fact_batch_id = f"{prefix}-fact-sales"
 
     summary: dict[str, Any] = {
+        "run_id": run_id,
         "batch_prefix": prefix,
         "batch_ids": {
             "customers": customer_batch_id,
@@ -113,9 +171,21 @@ def run_pipeline(
         "quality_checks_passed": False,
     }
 
+    _obs_exec(
+        record_observability,
+        "start_pipeline_run",
+        lambda c: start_pipeline_run(c, run_id, prefix, started_at=run_started_at),
+    )
+    _obs_exec(
+        record_observability,
+        "mark_pipeline_run_running",
+        lambda c: mark_pipeline_run_running(c, run_id),
+    )
+
     logger.info(
-        "pipeline_started batch_prefix=%s output_dir=%s seed=%s "
+        "pipeline_started run_id=%s batch_prefix=%s output_dir=%s seed=%s "
         "customers=%s orders=%s starting_order_id=%s invalid_rate=%.2f",
+        run_id,
         prefix,
         output_dir,
         seed,
@@ -125,7 +195,52 @@ def run_pipeline(
         invalid_rate,
     )
 
+    def _begin_stage(
+        stage_name: str, batch_id: str | None = None
+    ) -> tuple[float, int | None]:
+        t0 = monotonic_fn()
+        ts = now_fn()
+        stage_run_id = _obs_exec(
+            record_observability,
+            f"start_stage_run:{stage_name}",
+            lambda c: start_stage_run(
+                c, run_id, stage_name, batch_id=batch_id, started_at=ts
+            ),
+        )
+        return t0, stage_run_id
+
+    def _end_stage(
+        stage_run_id: int | None,
+        stage_name: str,
+        status: str,
+        t0: float,
+        **metrics: Any,
+    ) -> None:
+        if stage_run_id is None:
+            return
+        duration = _elapsed_ms(t0, monotonic_fn)
+        ts = now_fn()
+        _obs_exec(
+            record_observability,
+            f"finish_stage_run:{stage_name}",
+            lambda c: finish_stage_run(
+                c, stage_run_id, status, duration, completed_at=ts, **metrics
+            ),
+        )
+
+    def _fail_run(stage_name: str, message: str) -> None:
+        duration = _elapsed_ms(run_start_mono, monotonic_fn)
+        ts = now_fn()
+        _obs_exec(
+            record_observability,
+            "fail_pipeline_run",
+            lambda c: fail_pipeline_run(
+                c, run_id, duration, stage_name, message, exit_code=1, completed_at=ts
+            ),
+        )
+
     # Stage 1: Synthetic data generation
+    t0, sid = _begin_stage("generate")
     try:
         customers_path, orders_path = write_synthetic_dataset(
             output_dir,
@@ -142,16 +257,20 @@ def run_pipeline(
             "orders_path": str(orders_path),
             "seed": seed,
         }
+        _end_stage(sid, "generate", "SUCCEEDED", t0)
         logger.info(
             "pipeline_stage_completed stage=generate customers_path=%s orders_path=%s",
             customers_path,
             orders_path,
         )
     except Exception as exc:
+        _end_stage(sid, "generate", "FAILED", t0, error_message=str(exc))
+        _fail_run("generate", str(exc))
         logger.exception("pipeline_stage_failed stage=generate")
         raise PipelineStageError("generate", str(exc)) from exc
 
     # Stage 2: Customer ingestion
+    t0, sid = _begin_stage("load_customers", batch_id=customer_batch_id)
     try:
         customers = read_customers_from_csv(customers_path)
         load_customers(customers, customer_batch_id)
@@ -160,31 +279,56 @@ def run_pipeline(
             "batch_id": customer_batch_id,
             "records_read": len(customers),
         }
+        _end_stage(
+            sid,
+            "load_customers",
+            "SUCCEEDED",
+            t0,
+            records_received=len(customers),
+        )
         logger.info(
             "pipeline_stage_completed stage=load_customers batch_id=%s read=%s",
             customer_batch_id,
             len(customers),
         )
     except Exception as exc:
+        _end_stage(sid, "load_customers", "FAILED", t0, error_message=str(exc))
+        _fail_run("load_customers", str(exc))
         logger.exception("pipeline_stage_failed stage=load_customers")
         raise PipelineStageError("load_customers", str(exc)) from exc
 
     # Stage 3: Dimension synchronization
+    t0, sid = _begin_stage("sync_dimensions")
     try:
         dim_results = _sync_dimensions_stage()
         summary["stages"]["sync_dimensions"] = {
             "status": "completed",
             "dimensions": dim_results,
         }
+        _end_stage(
+            sid,
+            "sync_dimensions",
+            "SUCCEEDED",
+            t0,
+            records_inserted=sum(int(d.get("inserted", 0)) for d in dim_results),
+            records_processed=sum(
+                int(d.get("inserted", 0)) + int(d.get("updated", 0))
+                for d in dim_results
+            ),
+            records_skipped=sum(int(d.get("unchanged", 0)) for d in dim_results),
+        )
         logger.info(
             "pipeline_stage_completed stage=sync_dimensions count=%s",
             len(dim_results),
         )
     except Exception as exc:
+        _end_stage(sid, "sync_dimensions", "FAILED", t0, error_message=str(exc))
+        _fail_run("sync_dimensions", str(exc))
         logger.exception("pipeline_stage_failed stage=sync_dimensions")
         raise PipelineStageError("sync_dimensions", str(exc)) from exc
 
     # Stage 4: Order ingestion
+    t0, sid = _begin_stage("load_orders", batch_id=order_batch_id)
     try:
         orders = read_orders_from_json(orders_path)
         load_orders(orders, order_batch_id)
@@ -193,16 +337,26 @@ def run_pipeline(
             "batch_id": order_batch_id,
             "records_read": len(orders),
         }
+        _end_stage(
+            sid,
+            "load_orders",
+            "SUCCEEDED",
+            t0,
+            records_received=len(orders),
+        )
         logger.info(
             "pipeline_stage_completed stage=load_orders batch_id=%s read=%s",
             order_batch_id,
             len(orders),
         )
     except Exception as exc:
+        _end_stage(sid, "load_orders", "FAILED", t0, error_message=str(exc))
+        _fail_run("load_orders", str(exc))
         logger.exception("pipeline_stage_failed stage=load_orders")
         raise PipelineStageError("load_orders", str(exc)) from exc
 
     # Stage 5: Fact sales loading
+    t0, sid = _begin_stage("load_fact_sales", batch_id=fact_batch_id)
     try:
         fact_result = load_fact_sales(fact_batch_id)
         if fact_result is None:
@@ -210,24 +364,41 @@ def run_pipeline(
                 "status": "skipped_already_completed",
                 "batch_id": fact_batch_id,
             }
+            _end_stage(sid, "load_fact_sales", "SKIPPED", t0)
         else:
             summary["stages"]["load_fact_sales"] = {
                 "status": "completed",
                 **fact_result,
             }
+            _end_stage(
+                sid,
+                "load_fact_sales",
+                "SUCCEEDED",
+                t0,
+                records_received=int(fact_result.get("received_orders", 0)),
+                records_inserted=int(fact_result.get("rows_inserted", 0)),
+                records_processed=int(fact_result.get("rows_inserted", 0)),
+                records_quarantined=int(fact_result.get("quarantined_orders", 0)),
+                records_skipped=int(fact_result.get("zero_item_completed_orders", 0)),
+            )
         logger.info(
             "pipeline_stage_completed stage=load_fact_sales batch_id=%s skipped=%s",
             fact_batch_id,
             fact_result is None,
         )
     except Exception as exc:
+        _end_stage(sid, "load_fact_sales", "FAILED", t0, error_message=str(exc))
+        _fail_run("load_fact_sales", str(exc))
         logger.exception("pipeline_stage_failed stage=load_fact_sales")
         raise PipelineStageError("load_fact_sales", str(exc)) from exc
 
     # Stage 6: Final data-quality and reconciliation checks
+    t0, sid = _begin_stage("quality_checks")
     try:
         dq_result = _run_quality_checks_stage()
     except Exception as exc:
+        _end_stage(sid, "quality_checks", "FAILED", t0, error_message=str(exc))
+        _fail_run("quality_checks", str(exc))
         logger.exception("pipeline_stage_failed stage=quality_checks")
         raise PipelineStageError("quality_checks", str(exc)) from exc
 
@@ -239,16 +410,46 @@ def run_pipeline(
     if failures:
         summary["quality_checks_passed"] = False
         reason = "; ".join(failures)
+        _end_stage(sid, "quality_checks", "FAILED", t0, error_message=reason)
+        _fail_run("quality_checks", reason)
         logger.error("pipeline_stage_failed stage=quality_checks reason=%s", reason)
         raise PipelineStageError("quality_checks", reason)
 
+    _end_stage(
+        sid,
+        "quality_checks",
+        "SUCCEEDED",
+        t0,
+        records_received=int(dq_result.get("eligible_item_count", 0)),
+        records_processed=int(dq_result.get("matched_fact_count", 0)),
+    )
+    run_duration_ms = _elapsed_ms(run_start_mono, monotonic_fn)
+    run_completed_at = now_fn()
+    _obs_exec(
+        record_observability,
+        "complete_pipeline_run",
+        lambda c: complete_pipeline_run(
+            c, run_id, run_duration_ms, exit_code=0, completed_at=run_completed_at
+        ),
+    )
+
     summary["quality_checks_passed"] = True
-    logger.info("pipeline_completed batch_prefix=%s quality_checks_passed=True", prefix)
+    summary["duration_ms"] = run_duration_ms
+    logger.info(
+        "pipeline_completed run_id=%s batch_prefix=%s duration_ms=%s "
+        "quality_checks_passed=True",
+        run_id,
+        prefix,
+        run_duration_ms,
+    )
     return summary
 
 
 def _print_summary(summary: dict[str, Any]) -> None:
-    print(f"StreamForge pipeline completed: batch_prefix={summary['batch_prefix']}")
+    print(
+        f"StreamForge pipeline completed: batch_prefix={summary['batch_prefix']} "
+        f"run_id={summary.get('run_id', '')}"
+    )
     gen = summary["stages"]["generate"]
     print(
         f"  [1] generate: customers={gen['customers_path']} "
